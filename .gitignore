@@ -1,0 +1,7 @@
+.work/
+.taste-skill/
+.vercel/
+.env*
+*.log
+node_modules/
+PLAN.md

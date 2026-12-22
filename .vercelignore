@@ -1,0 +1,11 @@
+.work/
+.taste-skill/
+.vercel/
+.env*
+*.log
+node_modules/
+PLAN.md
+test.mjs
+check-camera.mjs
+README.md
+vendor/vision_bundle.mjs
