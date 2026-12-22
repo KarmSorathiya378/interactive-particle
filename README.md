@@ -4,31 +4,57 @@ A WebGL 2 artwork you control with one or two hands. The camera starts only afte
 
 ## Run locally
 
-Open [the local page](http://localhost:8000/) in a WebGL 2 browser. If the server is stopped, run `python -m http.server 8000 --bind 127.0.0.1` in this folder and leave that terminal open. Ctrl+C stops it.
+Open [the local page](http://127.0.0.1:8000/) in a WebGL 2 browser with graphics acceleration enabled. If the server is stopped, run `python -m http.server 8000 --bind 127.0.0.1` in this folder and leave that terminal open. Ctrl+C stops it.
 
-## Camera and sound
+If you have the local `Preview` folder, it includes two 1080p60 videos with stereo sound. `Hand-Tracking-Replay-1080p60.mp4` shows the gestures from the recording driving the particles, with the source hand in the corner. `Particle-Hand-1080p60.mp4` shows the choreography and the three additional shapes without controls. The app runs independently of both clips. Git and Vercel exclude this folder.
 
-1. The reflective field starts immediately. Click **Enable camera** and grant video access when prompted. The app loads the local model before asking. Waiting for access, cancelling, denying access and an empty frame all leave the debris field visible.
-2. Raise one or two well-lit hands with the wrists visible. Check that the fragments gather, movement mirrors you, and a slow turn from palm to profile to back keeps finger lengths stable. Try crossing your hands slowly and then removing just one.
-3. Point for a fingertip vortex or raise the index and middle fingers for two crossing strands. Hold a fist for 2.5 seconds to fully charge the core inside three moving bands. A brief tap does nothing and a shorter hold gives a smaller burst. Open the hand to launch one expanding wave. Charge either or both palms independently. Point both index fingers to link their streams.
-4. Remove your fist from view. The last pose should break apart without a release burst. A short gap is tolerated to avoid flicker. **Stop camera** closes the stream and returns to the field. Hiding the page also stops the camera.
-5. Sound starts off. Use the speaker button for synthesized wind, low tones and metallic strikes. Check that charging raises the tone, releasing adds an impact, and muting or pausing fades the sound. No audio input is requested.
+## Play
 
-A local worker processes up to two hands per frame. The app uses predicted palm movement and handedness to keep each hand associated with its effects when the detection order changes. Complete overlap can still make identities ambiguous. Screen coordinates place the hand. World landmarks drive a fixed-length rig. The rig sets the targets for individual beveled metal fragments and a recessed, perforated surface between them. The palm frame, joint limits and finger spacing reduce distortion. The forearm is extrapolated. At a true profile, fingers naturally hide one another. Occluded joints and incorrect handedness predictions can still cause errors. The app does not reconstruct an individual hand scan.
+The scene starts with loose filings above a reflective floor. Choose **Play sequence** to see the choreography from the recording, **Try gestures** to take control with a pointer or keyboard, or **Enable camera** for local tracking. Sound starts with a click, tap or key press. The settings button adjusts density, metal coverage, swirl speed and burst strength. It also pauses the scene and sound.
 
-Larger fragments have velocity, drag, gravity and floor impacts. Both hands act on one field. Each has its own color, orbit speed, fingertip effects, release position and audio pan. WebGL 2 transform feedback retains each grain's position and velocity. Damped springs draw them into the pose and tilted bands. Opening a charged palm launches them into free flight before they return. The finer lines trace the flow. Depth blur, radial streaks and approximate reflections finish the scene. These effects and the sound are original approximations of the reference.
+The [automatic preview](http://127.0.0.1:8000/?sequence#demo) loops every 24.5 seconds. It uses the same simulation as the camera. It moves from pointing to two fingers, charges a fist and releases at about 7.1 seconds, then gives a thumbs-up and releases at about 12.3 seconds. At 18.4 seconds the hand starts flowing into a vortex. The metal falls back to the floor as the hand leaves. Selecting any pose interrupts the sequence.
 
-## Offline preview and tests
+### Gestures
 
-Open `index.html` directly for the field, or use **How to interact / Preview gestures** for the [manual preview](http://localhost:8000/?preview#demo). The preview explicitly enables the simulated hand. Use 1 to 4 for Open, Fist, Point and Two. Move the pointer to rotate, hold Space or the scene to gather, and release to scatter. Press R to replay formation. Space activates a focused button and Escape returns focus to the scene.
+Keep the wrist and fingertips in the picture. Turn your palm to tilt the flow or move it to carry the particles across the screen. The controls work independently for both hands.
 
-For the [two-hand preview](http://localhost:8000/?dual#demo), use 1 to 4 for the left hand and Shift plus 1 to 4 for the right. Try 3 and Shift + 3 together. Use 2 or Shift + 2 to gather, then 1 or Shift + 1 to release. Enabling the camera exits preview mode.
+| Key | Pose | Effect |
+| --- | --- | --- |
+| 1 | Relaxed open palm | Gather metal into a hand. Opening a charged fist launches one wave. |
+| 2 | Fist | Hold for 2.5 seconds to reach white heat. A shorter hold produces a smaller burst. |
+| 3 | Index finger up | Steer the fingertip stream. Point with both hands to connect them. |
+| 4 | Index and middle fingers up | Weave strands between the fingertips. |
+| 5 | Spread all five fingers for a second | Dissolve the hand into a tilted vortex. Relax to recover the hand. |
+| 6 | Touch index finger to thumb, other fingers up | Hold a ringed blue planet at the pinch. |
+| 7 | Index, middle and ring fingers up | Weave a copper trefoil knot. |
+| 8 | Index and little fingers up | Trace a violet infinity loop. |
+| 9 | Thumbs-up | Charge with the thumb extended. Open the palm to release. |
 
-In fullscreen on a desktop, controls fade after a short pause. Move the pointer or press Tab to show them.
+The separate **Open** and **Vortex** preview buttons let you hold either state. In camera mode, a wide spread triggers the vortex after a sustained hold. Brief recognition gaps and momentary gestures are filtered. A hand leaving the frame settles without releasing a stored charge.
 
-Try Metal surface at 0% and 100%, density, swirl speed, burst strength and pause. Reduced motion slows the field, skips the rise and softens bursts. Slower devices may draw fewer particles.
+### Camera and privacy
 
-Run `node --test test.mjs` for unit tests including both handedness labels, profile and back views, finger lengths, identity through crossings, independent bursts, tracking loss, and debris settling.
+Use localhost or HTTPS. The page loads the local model before requesting video. On a hardware-accelerated browser, it runs a blank frame through the GPU to prepare the tracker. This can take several seconds the first time. **Cancel** stops setup. The tracker falls back to the CPU if GPU tracking is unavailable or fails. No audio input is requested. **Stop camera** and hiding the page end the stream. If permission is denied or a model file is missing, the idle field and manual preview stay available.
+
+Use the **eye button** while tracking to check your framing in a small mirrored preview. It starts hidden and uses the existing stream. Keep your thumb above your curled fingers for a thumbs-up. A sideways thumb lets you change poses without starting a charge.
+
+A MediaPipe worker processes up to two hands, with one video frame in flight. If tracking takes longer than one frame interval, the worker can sample the newest image as soon as it finishes. Older frames are discarded. Handedness and predicted motion maintain identity through changes in detection order. Camera position places the palm, while depth-aware joint angles drive a fixed-length rig. The app estimates the forearm. Complete overlap, cropped fingers and a true side view can still hide features or confuse tracking.
+
+### Without a camera
+
+Opening `index.html` directly works for the field and manual controls. In [manual preview](http://127.0.0.1:8000/?preview#demo), move the pointer to rotate, hold Space or press the scene to charge, and release to scatter. Press R to replay formation. Space activates a focused button. Escape returns focus to the scene.
+
+In the [two-hand preview](http://127.0.0.1:8000/?dual#demo), use keys 1–9 for the left and Shift with 1–9 for the right. Try 3 and Shift+3 together. In desktop fullscreen the controls fade while idle. Move the pointer or press Tab to bring them back.
+
+### Rendering and sound
+
+WebGL 2 transform feedback stores positions and velocities in two alternating buffers. The articulated atlas, recessed shell, individual beveled plates, larger colliding debris and fine streams share one depth buffer. The renderer supports 216,000 simulated particles and a separate pass for fine filings. It lowers the workload under sustained frame pressure. Reduced motion slows the field, skips the rise, softens bursts and suppresses electrical arcs.
+
+Web Audio generates the wind, rising harmonics, metallic impacts and stereo chimes. All effects are procedural approximations. The application contains no video frames or sampled audio from the recording.
+
+## Verification
+
+Run `node --test test.mjs` for pose geometry, mirrored tracking, charge timing, tracking loss, hand identity, new gestures, replay, and debris tests.
 
 ### Local tracking files
 
@@ -38,9 +64,9 @@ Run `node --test test.mjs` for unit tests including both handedness labels, prof
 
 ### Browser check without webcam access
 
-With an existing Playwright Core and its Chromium browser, run `node check-camera.mjs`. If Playwright Core is outside this project, set `PW_CORE` to its absolute package directory first. The check serves files in memory and sends drawn hands through a canvas video stream to the actual worker. It checks simultaneous detections, one hand leaving, both pointing, gesture labels, release burst, tracking loss, camera stop, synthesized audio output and the absence of a sound toggle, demo controls and missing-model behavior. It does not test physical hardware, browser permission prompts or the loopback server.
+With Playwright Core and its Chromium browser installed, run `node check-camera.mjs`. Set `PW_CORE` to the absolute package directory if needed. Optionally set `BROWSER_EXE` to a Chromium-based browser executable. The check supplies drawn hands via a canvas video stream to the actual worker. It covers one and two hands, the new formations, bursts, tracking loss, stopping the camera, synthesized audio, preview shortcuts and missing-model recovery.
 
-Use `--motion` for normal animation timing. The default uses reduced motion. Use `--nosimd` to exercise the non-SIMD runtime files or `--supplied` to test the preserved bundle. These switches only affect the test browser.
+Use `node check-camera.mjs --gpu --motion --profile` to measure 1920×1080 display intervals and worker throughput with a simulated 640×480 feed targeting 30 fps. The default check uses software rendering, reduced motion and a 12 fps feed. `--nosimd` selects the non-SIMD runtime and `--supplied` exercises the preserved bundle. Browser animation callbacks measure display cadence. Camera latency, real lighting and physical device behavior need a live test.
 
 ## Hosting
 

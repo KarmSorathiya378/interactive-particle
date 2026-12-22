@@ -18,23 +18,26 @@ const Hand = (() => {
   const bell = x => exp(-x*x);
 
   // Each long finger is a three-link chain with a different spread and curl.
-  function demo(time, grip, mx, my, point=0, pair=0) {
-    const fold=clamp(grip+point+pair);
+  function demo(time, grip, mx, my, point=0, pair=0,shape={}) {
+    const {pinch=0,three=0,horns=0,thumb:raised=0,spread=0}=shape;
+    const fold=clamp(grip+point+pair+horns+three);
     const p = [[0,-1,0],[-.38,-.46+.14*fold,.115+.17*fold]];
     // The thumb rotates out of the palm before crossing the folded fingers.
     // Interpolate directions so opposition never shortens a bone.
-    const oppose=smooth((fold-.12)/.86);
+    const oppose=smooth((fold-.12)/.86)*(1-raised);
+    const touch=[[-.68,.52,.49],[-.24,.79,.57],[.34,.75,.56]];
     const thumb=[
       [[-.49,.35,.14],[-.30,.55,.45],.67],
       [[-.39,.34,.12],[.13,.42,.45],.55],
       [[-.26,.35,.06],[.39,.17,.054],.43]
     ];
     thumb.forEach(([open,closed,length],j)=>{
-      const dir=blend(open,closed,smooth((oppose-j*.065)/(1-j*.065)));
+      let dir=blend(open,closed,smooth((oppose-j*.065)/(1-j*.065)));
       // With two fingers up, the thumb rests on the ring finger.
-      dir[0]+=pair*(j===0?.29:.13);
-      dir[1]-=pair*(j===0?.16:.07);
+      dir[0]+=(pair+three)*(j===0?.29:.13)-.44*raised;
+      dir[1]-=(pair+three)*(j===0?.16:.07)+.34*spread+.26*raised;
       dir[2]+=.25*sin(PI*oppose);
+      dir=blend(dir,touch[j],pinch);
       p.push(add(p[j+1],unit(dir),length));
     });
     const fingers = [
@@ -43,25 +46,27 @@ const Hand = (() => {
       [.23,.89,-.02,.143,.83,.54,.36],
       [.62,.67,.09,.35,.64,.39,.30]
     ];
-    fingers.forEach(([x,y,z,spread,a,b,c],i)=>{
-      const curl=grip+(i>0?point:0)+(i>1?pair:0);
+    fingers.forEach(([x,y,z,splay,a,b,c],i)=>{
+      const curl=grip+(i>0?point:0)+(i>1?pair:0)+(i===3?three:0)+(i===1||i===2?horns:0);
       // The ulnar side cups inward, with the little finger leading the curl.
       const g = clamp((curl-.04*(3-i))/.88);
       const cup=fold*(i===3?1:i===2?.42:0);
-      const side = (spread+.023*sin(time*1.23+i)+pair*(i===1?.21:-.067)+point*.096)*(1-smooth(g));
+      const side = (splay*(1+spread*.68)+.023*sin(time*1.23+i)+pair*(i===1?.21:-.067)+point*.096
+        +horns*(i===0?-.18:.12)+three*(i-1)*.12)*(1-smooth(g));
       let q = [x-.045*cup,y-.055*cup,z+.16*cup];
       p.push(q);
       let bend=.045+.048*i+.045*sin(time*1.45+i*.9);
       [a,b,c].forEach((l,j)=>{
         const flex=smooth(j===0?g:j===1?g*1.16:(g-.14)/.86);
         const angle=[1.44+.025*i,1.77-.022*i,1.08][j];
-        bend=j===0?mix(bend,angle,flex):bend+mix(j===1?.12:.065,angle,flex);
+        const bendStep=mix(j===0?bend:j===1?.12:.065,angle,flex);
+        bend=(j===0?0:bend)+mix(bendStep,[.68,1.49,1.02][j],i===0?pinch:0);
         const inward=(1.1-i)*.051*smooth(g);
         q = add(q,unit([sin(side)*cos(bend)+inward*sin(bend),cos(side)*cos(bend),sin(bend)]),l);
         p.push(q);
       });
     });
-    const turn = -.18+.17*sin(time*.68)+mx*.66-.12*fold;
+    const turn = -.18+.17*sin(time*.68)+mx*.66-.12*fold-3.03*raised;
     const tilt = .14+.066*sin(time*.74)+mx*.12;
     const pitch = -.09+.055*sin(time*.9)-my*.38+.14*grip;
     return p.map(([x,y,z])=>{
@@ -86,15 +91,24 @@ const Hand = (() => {
     });
     // One straight finger vetoes a fist even if the other three are fully folded.
     const [index,middle,ring,pinky]=curls;
+    // Distances are in palm lengths, independent of camera distance and roll.
+    const distance=(a,b)=>len(diff(points[a],points[b]));
+    const span=Math.max(1e-6,.5*(distance(0,9)+1.35*distance(5,17)));
+    const gap=distance(4,8)/span;
     const grip=smooth((Math.min(...curls)-.2)/.58);
     let name='free';
     if(grip>.66) name='fist';
+    else if(gap<.29 && [middle,ring,pinky].filter(c=>c<.45).length>=2) name='pinch';
     else if(Math.max(...curls)<.38) name='open';
+    else if(index<.37 && pinky<.4 && Math.min(middle,ring)>.54) name='horns';
+    else if(Math.max(index,middle,ring)<.39 && pinky>.56) name='three';
     else if(index<.32 && Math.min(ring,pinky)>.55) {
       if(middle>.55) name='point';
       if(middle<.32) name='pair';
     }
-    return {grip,name};
+    const thumb=name==='fist' && gap>.65 && distance(2,4)>.94*(distance(2,3)+distance(3,4));
+    const spread=name==='open' && (distance(8,20)>1.36*span || (gap>.86 && distance(4,5)>.9*span));
+    return {grip,name,thumb,spread};
   }
   const closure=points=>gesture(points).grip;
 
@@ -106,7 +120,7 @@ const Hand = (() => {
 
   // Fit a rigid palm and measure joint angles in its frame. Screen coordinates
   // place the wrist, but foreshortening must never shorten a phalanx.
-  function measure(p,anchor,sign,grip){
+  function measure(p,anchor,sign,grip,thumb){
     const up=unit(diff(blend(p[9],p[13],.46),p[0]));
     const side=diff(p[17],p[5]);
     const normal=unit(cross(side,up));
@@ -122,11 +136,12 @@ const Hand = (() => {
       const flex=mix(clamp(Math.atan2(a[2],a[1]),-.24,1.54),1.42+.026*i,grip*.62);
       // Splay is concentrated at the base. Let the fingers converge as they fold.
       const spread=clamp(Math.atan2(a[0],Math.hypot(a[1],a[2])),[-.55,-.14,-.06,.02][i],[.06,.13,.30,.64][i]);
-      const pip=clamp(bend(a,b)-.038,0,1.83);
-      angles.push(spread*(1-smooth(flex/1.55)),flex,pip,clamp(.71*bend(b,c)+.29*pip*.65,0,1.24));
+      const pip=mix(clamp(bend(a,b)-.038,0,1.83),1.65,grip*.63);
+      const dip=mix(clamp(.71*bend(b,c)+.29*pip*.65,0,1.24),1.03,grip*.51);
+      angles.push(spread*(1-smooth(flex/1.55)),flex,pip,dip);
     }
     for(let i=1;i<=3;i++) angles.push(...unit(local(diff(p[i+1],p[i]))));
-    return {anchor,up,right,sign,angles};
+    return {anchor,up,right,sign,angles,thumb:Number(thumb)};
   }
 
   // Interpolate the frame and local joint parameters, then rebuild the links.
@@ -137,11 +152,27 @@ const Hand = (() => {
     const normal=unit(cross(blend(old.right,next.right,t),up));
     if(len(normal)<.9) return next;
     return {sign:next.sign,up,right:cross(up,normal),anchor:blend(old.anchor,next.anchor,t),
-      size:mix(old.size,next.size,t*.37),
+      size:mix(old.size,next.size,t*.37),thumb:mix(old.thumb,next.thumb,t),
       angles:next.angles.map((v,i)=>mix(old.angles[i],v,t))};
   }
 
-  function articulate({up,right,sign,anchor,angles}){
+  // The top of a raised thumb often leaves the camera first. Its depth
+  // estimate then folds the tip across the knuckles. Use the visible rise
+  // to guide only this gesture, keeping the base mobile and the links rigid.
+  function steadyThumb(rig,landmarks,aspect){
+    const {up,right,sign,angles}=rig;
+    const a=landmarks[1], b=landmarks[4];
+    const axis=unit([clamp((a.x-b.x)*aspect/Math.max(.02,a.y-b.y),-.48,.48)*.65,1,0]);
+    const target=[dot(axis,right),dot(axis,up),dot(axis,cross(right,up))*sign];
+    for(let j=0;j<3;j++){
+      const k=16+j*3;
+      const direction=unit(blend(angles.slice(k,k+3),target,[.46,.76,.84][j]));
+      for(let i=0;i<3;i++) angles[k+i]=direction[i];
+    }
+    rig.thumb=1;
+  }
+
+  function articulate({up,right,sign,anchor,angles,thumb=0}){
     const front=cross(right,up).map(v=>sign*v);
     const p=[[0,-1,0],[-.38,-.46,.13]];
     const fold=smooth((angles[1]+angles[5]+angles[9]+angles[13])/5.5);
@@ -152,7 +183,7 @@ const Hand = (() => {
       if(j===0){v[0]=Math.min(-.16,v[0]);v[2]=Math.max(-.24,v[2])}
       const rest=[[-.74,.56,.24],[-.69,.64,.22],[-.58,.8,.12]][j];
       const opposed=[[-.35,.46,.82],[.22,.60,.77],[.91,.38,.12]][j];
-      const direction=unit(blend(v,blend(rest,opposed,fold),.18+.35*fold));
+      const direction=unit(blend(v,blend(rest,opposed,fold*(1-thumb)),.16+.42*fold*(1-thumb)));
       p.push(add(p.at(-1),direction,[.67,.55,.43][j]));
     }
     fingers.forEach(([x,y,z,...lengths],i)=>{
@@ -184,7 +215,7 @@ const Hand = (() => {
     const valid=metric?.every(v=>v.every(Number.isFinite));
     const gestureData=gesture(valid?metric:raw);
     // Frames arrive unflipped. Mirroring X reverses winding for a left hand.
-    const rig=valid && measure(metric,anchor,handedness==='Left'?-1:1,gestureData.grip);
+    const rig=valid && measure(metric,anchor,handedness==='Left'?-1:1,gestureData.grip,gestureData.thumb);
     if(rig){
       // Use the depth-aware wrist and knuckle spans for a subtle push/pull.
       // Limit scale changes so profile views don't collapse the silhouette.
@@ -260,7 +291,7 @@ const Hand = (() => {
       const fade=smooth((t+.77)/.42);
       const shift=-.12*Math.min(0,t)**2-.06*bell((t-.39)*4);
       const edge=smooth((t-.91)/.19);
-      const width=.526+.355*smooth(t*1.93+.02)+.19*Math.max(0,-t)-.079*edge;
+      const width=.508+.373*smooth(t*1.93+.02)+.13*Math.max(0,-t)-.079*edge;
       const depth=.342+.04*sin(6*t)-.107*smooth(t)+.05*Math.max(0,-t);
       const points=circle.map(([u,v])=>{
         // Align the valleys of the webbing with the spaces between knuckles.
@@ -307,8 +338,8 @@ const Hand = (() => {
         // Beyond the tracked wrist, curve the forearm into the debris bed.
         // The tangent at the wrist stays continuous as the hand turns.
         const bend=smooth(-t/.77);
-        center[1]=mix(center[1],-1.93,bend);
-        center[0]+=bend*(.47*sign-.57*up[0])*scale;
+        center[1]=mix(center[1],-2.06,bend*(.38+.62*Math.abs(up[1])));
+        center[0]+=bend*(.47*sign-.91*up[0])*scale;
         center[2]-=.22*bend;
       }
       for(let i=0;i<cols;i++) {
@@ -472,5 +503,5 @@ const Hand = (() => {
     }
     return {indices,vertices,update};
   }
-  return {demo, camera, follow, articulate, gesture, closure, skin, createSurface, cols, rows, clamp, blend, smooth};
+  return {demo, camera, follow, articulate, steadyThumb, gesture, closure, skin, createSurface, cols, rows, clamp, blend, smooth};
 })();

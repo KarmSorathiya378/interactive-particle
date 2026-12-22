@@ -76,7 +76,7 @@ function demoUI(hash='#demo'){
     closest(){return null},lastElementChild:{},firstElementChild:{}});
   const ids=new Map(),handlers={};
   const get=id=>{if(!ids.has(id))ids.set(id,element());return ids.get(id)};
-  const buttons=get('poses').children=['open','fist','point','pair'].map(pose=>({
+  const buttons=get('poses').children=['open','fist','point','pair','vortex','pinch','three','horns','thumb'].map(pose=>({
     ...element(),dataset:{pose},closest:selector=>['button','#poses'].includes(selector)
   }));
   let lastDraw,focusCount=0,clock=0,mode,track;
@@ -90,7 +90,7 @@ function demoUI(hash='#demo'){
   },window:{location:{hash},addEventListener(){}},Particles:{create:()=>({draw(opts){lastDraw={...opts,...opts.hands[0],hands:opts.hands.map(h=>({...h}))};return [[50,50],[50,50]]}})},
     performance:{now:()=>clock},createCamera:(m,t)=>{mode=m;track=t;return {}},requestAnimationFrame(){}};
   const advance=runInNewContext(source('app.js')+';((n,dt)=>{while(n--)animate(last+dt)})',env);
-  return {buttons,mode,track,pause:()=>get('pause').onclick(),focus:()=>focusCount,tick(n,dt=16.67){clock+=n*dt;advance(n,dt);return lastDraw},
+  return {buttons,mode,track,play:()=>get('play').onclick(),pause:()=>get('pause').onclick(),focus:()=>focusCount,tick(n,dt=16.67){clock+=n*dt;advance(n,dt);return lastDraw},
     key(code,target=canvas,type='keydown'){
       let captured=false;
       handlers[type]({target,code,key:code,preventDefault(){captured=true}});
@@ -191,21 +191,23 @@ test('a finger reaching toward the camera keeps its thickness',()=>{
 function fakeCamera(request,video={play:async()=>{}},bitmap=()=>{}) {
   const events=[];
   const env={
-    Hand,location:{protocol:'http:'},isSecureContext:true,
+    Hand,location:{protocol:'http:'},isSecureContext:true,performance:{now:()=>env.now},
     navigator:{mediaDevices:{getUserMedia:request}},
     document:{createElement:()=>video},
     Worker:class{
-      constructor(){env.worker=this}
+      constructor(url){env.worker=this;this.url=url}
       terminate(){this.terminated=true}
     },
-    createImageBitmap:bitmap,OffscreenCanvas:class{},setTimeout(){},clearTimeout(){},
+    createImageBitmap:bitmap,OffscreenCanvas:class{},
+    setTimeout(fn){env.timer=fn},clearTimeout(){env.timer=null},
     requestAnimationFrame(){},cancelAnimationFrame(){}
   };
   env.window=env;
   const create=runInNewContext(source('camera.js')+';createCamera',env);
   const camera=create((...args)=>events.push(args),()=>{});
   camera.start();
-  return {camera,events,worker:env.worker,ready:()=>env.worker.onmessage({data:{ready:true}})};
+  return {camera,events,get worker(){return env.worker},timeout:()=>env.timer(),setTime:t=>env.now=t,
+    ready:()=>env.worker.onmessage({data:{ready:true}})};
 }
 test('missing model never opens a camera',()=>{
   let requested=false;
@@ -216,6 +218,80 @@ test('missing model never opens a camera',()=>{
   assert.equal(camera.active,false);
   assert.deepEqual(events.at(-1),['demo','missing model']);
 });
+test('GPU warm-up can be cancelled before the camera permission prompt',()=>{
+  let requests=0;
+  const {camera,worker,events}=fakeCamera(()=>requests++);
+  worker.onmessage({data:{warming:true}});
+  assert.equal(events.at(-1)[0],'warming');
+  assert.equal(requests,0);
+  camera.stop();
+  assert.equal(worker.terminated,true);
+  worker.onmessage({data:{ready:true,delegate:'GPU'}});
+  assert.equal(requests,0);
+  assert.equal(events.at(-1)[0],'demo');
+});
+
+test('stalled shader preparation retries once on CPU and ignores the retired worker',async()=>{
+  let requests=0;
+  const fixture=fakeCamera(async()=>{
+    requests++;
+    return {getVideoTracks:()=>[{}],getTracks:()=>[]};
+  });
+  const first=fixture.worker;
+  first.onmessage({data:{warming:true}});
+  fixture.timeout();
+  assert.equal(first.terminated,true);
+  assert.equal(fixture.worker.url,'./tracking-worker.js?cpu');
+  first.onmessage({data:{ready:true,delegate:'GPU'}});
+  assert.equal(requests,0);
+  await fixture.ready();
+  assert.equal(requests,1);
+  assert.equal(fixture.events.at(-1)[0],'live');
+  fixture.camera.stop();
+});
+
+test('tracking falls back to CPU at setup, during warm-up or after a GPU error',async()=>{
+  for(const failure of ['unavailable','setup','warm-up','frame','none']){
+    const events=[],calls=[],delegates=[];
+    const context={
+      URL,self:{location:{href:'http://localhost/tracking-worker.js'}},
+      postMessage:message=>events.push(message),
+      OffscreenCanvas:class {
+        getContext(kind){
+          if(kind==='2d') return {fillRect(){}};
+          if(failure==='unavailable') return null;
+          return {getExtension(){return null}};
+        }
+      },
+      library:{
+        FilesetResolver:{async forVisionTasks(){return {}}},
+        HandLandmarker:{async createFromOptions(files,{baseOptions:{delegate}}){
+          delegates.push(delegate);
+          if(failure==='setup' && delegate==='GPU') throw Error('Failed to initialize');
+          return {
+            close(){calls.push('closed')},
+            detectForVideo(image,time){
+              calls.push([delegate,time]);
+              if(delegate==='GPU' && failure===(time?'frame':'warm-up')) throw Error('Failed to run');
+              return {landmarks:[]};
+            }
+          };
+        }}
+      }
+    };
+    const worker=source('tracking-worker.js').replace(/import\('[^']+'\)/,'library');
+    await runInNewContext(worker,context);
+    assert.equal(events.at(-1).ready,true);
+    const image={width:640,height:480,close(){calls.push('released')}};
+    await context.self.onmessage({data:{image,time:500}});
+    assert.equal(events.at(-1).delegate,failure==='none'?'GPU':'CPU');
+    assert.equal(events.at(-1).aspect,4/3);
+    assert.equal(events.at(-1).time,500);
+    assert.deepEqual(delegates,failure==='none'?['GPU']:failure==='unavailable'?['CPU']:['GPU','CPU']);
+    assert.equal(calls.filter(x=>x==='released').length,1);
+    if(failure==='frame') assert.deepEqual(calls,[['GPU',0],['GPU',500],'closed',['CPU',500],'released']);
+  }
+});
 test('video frames are deduplicated, never queued, and cancelled on stop',async()=>{
   const video={
     readyState:2, play:async()=>{},
@@ -224,17 +300,46 @@ test('video frames are deduplicated, never queued, and cancelled on stop',async(
   };
   const stream={getVideoTracks:()=>[{}],getTracks:()=>[]};
   const frames=[];
-  const {camera,worker,ready}=fakeCamera(async()=>stream,video,async()=>({}));
+  const {camera,worker,ready,setTime}=fakeCamera(async()=>stream,video,async()=>({}));
   worker.postMessage=({time})=>frames.push(time);
   await ready();
   await video.tick(100,{mediaTime:.1});
   await video.tick(130,{mediaTime:.13});
+  setTime(150);
   worker.onmessage({data:{}});
-  await video.tick(135,{mediaTime:.1});
+  await video.tick(155,{mediaTime:.1});
   await video.tick(160,{mediaTime:.16});
   assert.deepEqual(frames,[100,160]);
   camera.stop();
   assert.equal(video.cancelled,42);
+});
+test('a late detector reads only the newest fresh frame, once, after completion',async()=>{
+  const video={
+    readyState:2, play:async()=>{},
+    requestVideoFrameCallback(cb){this.tick=cb;return 1},
+    cancelVideoFrameCallback(){}
+  };
+  const stream={getVideoTracks:()=>[{}],getTracks:()=>[]};
+  let reads=0;
+  const {camera,worker,ready,setTime}=fakeCamera(async()=>stream,video,async()=>({id:++reads}));
+  const frames=[];
+  worker.postMessage=({time,image})=>frames.push([time,image.id]);
+  await ready();
+  await video.tick(100,{mediaTime:.1});
+  await video.tick(133,{mediaTime:.133});
+  await video.tick(166,{mediaTime:.166});
+  assert.equal(reads,1);
+  setTime(171);
+  worker.onmessage({data:{time:100}});
+  await video.tick(172,{mediaTime:.166});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(frames,[[100,1],[166,2]]);
+  await video.tick(200,{mediaTime:.2});
+  video.readyState=1;
+  setTime(201);
+  worker.onmessage({data:{time:166}});
+  assert.equal(reads,2);
+  camera.stop();
 });
 test('denied permission presents recovery and returns to demo',async()=>{
   const {events,ready}=fakeCamera(async constraints=>{
@@ -444,4 +549,197 @@ test('slow successive frames retain identity, an empty frame cancels the grace p
   assert.equal(match(frame,1.5,830)[0].fresh,false);
   match([],1.5,920);
   assert.equal(match(frame,1.5,1660)[0].fresh,true);
+});
+
+test('extra gestures survive a mirrored camera, articulation and rotation',()=>{
+  const mesh=Hand.createSurface();
+  for(const pose of ['pinch','three','horns','spread','thumb']){
+    const name={spread:'open',thumb:'fist'}[pose] || pose;
+    for(let i=0;i<24;i++){
+      const sign=i%2?1:-1;
+      const p=Hand.demo(i,Number(pose==='thumb'),Math.sin(i)*1.6,Math.cos(i),0,0,{[pose]:1});
+      const world=p.map(([x,y,z])=>({x:-x*sign*.032,y:-y*.032,z:-z*.032}));
+      const image=world.map(({x,y,z})=>({x:.5+x*2,y:.5+y*3,z:z*2}));
+      const data=Hand.camera(image,1.5,world,sign>0?'Right':'Left');
+      for(const result of [Hand.gesture(p),data,Hand.gesture(data.pose)]){
+        assert.equal(result.name,name);
+        assert.equal(result.spread,pose==='spread');
+        assert.equal(result.thumb,pose==='thumb');
+      }
+      assert.ok(mesh.update(Hand.skin(data.pose)).every(Number.isFinite));
+    }
+  }
+});
+
+test('a transient open prediction and changing handedness cannot release a steady fist',()=>{
+  const match=runInNewContext(source('camera.js')+';createMatcher()', {Hand});
+  const ui=demoUI('');
+  ui.mode('live');
+  function frame(i,grip,handedness){
+    const landmarks=Hand.demo(0,grip,0,0).map(([x,y,z])=>({x:.5-x*.1,y:.5-y*.15,z:-z*.1}));
+    const results=match([{landmarks,handedness}],1.5,40*i);
+    assert.equal(results[0].side,'Right');
+    ui.track(results);
+    return ui.tick(2,20);
+  }
+  for(let i=0;i<76;i++){
+    const hand=frame(i,Number(i!==55),i<30?'Right':'Left');
+    assert.equal(hand.burst,0);
+    if(i===75)assert.equal(hand.charge,1);
+  }
+  frame(76,0,'Right');
+  frame(77,0,'Right');
+  assert.equal(frame(78,0,'Right').burst,1);
+});
+
+test('raising an extended thumb charges the palm while pointing it sideways stays neutral',()=>{
+  for(const raised of [false,true]){
+    const match=runInNewContext(source('camera.js')+';createMatcher()', {Hand});
+    const ui=demoUI('');
+    ui.mode('live');
+    const hand=Hand.demo(0,1,0,0,0,0,{thumb:1});
+    const landmarks=hand.map(([x,y,z])=>({
+      x:.5-(raised?-y:x)*.1,y:.5-(raised?x:y)*.15,z:-z*.1
+    }));
+    let result;
+    for(let i=0;i<65;i++){
+      ui.track(match([{landmarks,handedness:'Right'}],1.5,i*50));
+      result=ui.tick(3,1000/60);
+    }
+    assert.equal(result.charge,Number(raised));
+    assert.equal(result.tracking.thumb,raised);
+  }
+});
+
+test('a thumb clears the index knuckle and cannot latch through a closed fist',()=>{
+  const pose=Hand.demo(0,1,0,0,0,0,{thumb:1});
+  const p=pose.map(([x,y,z])=>({x:.5+y*.1,y:.5-x*.15,z:-z*.1}));
+  const image=p.map(v=>({...v}));
+  let thumb=true;
+  const detector={camera:()=>({name:'fist',grip:1,thumb})};
+  const match=runInNewContext(source('camera.js')+';createMatcher()', {Hand:detector});
+  const read=time=>match([{landmarks:image,handedness:'Right'}],1.5,time)[0];
+  assert.ok(read(0).thumb);
+  thumb=false;
+  assert.ok(read(60).thumb);
+  image[4].y=image[5].y-.01;
+  const fist=read(105);
+  assert.equal(fist.name,'fist');
+  assert.equal(fist.thumb,false);
+  image[4].y=p[4].y;
+  assert.equal(read(150).thumb,false);
+  thumb=true;
+  assert.ok(read(195).thumb);
+  thumb=false;
+  for(let time=245;time<=795;time+=50) assert.ok(read(time).thumb);
+  assert.equal(read(860).thumb,false);
+});
+
+test('a cropped thumbs-up keeps the tip raised and the other joints untouched',()=>{
+  for(const sign of [1,-1]){
+    const pose=Hand.demo(0,1,0,0,0,0,{thumb:1});
+    const world=pose.map(([x,y,z])=>({x:y*.03*sign,y:-x*.03,z:-z*.03}));
+    const landmarks=world.map(({x,y,z})=>({x:.5+3*x,y:.5+4.5*y,z:3*z}));
+    const {rig}=Hand.camera(landmarks,1.5,world,sign===1?'Right':'Left');
+    // A foreshortened thumb, with the tip going almost straight into the camera.
+    rig.angles.splice(19,6,0,0,1,0,0,1);
+    const original=Hand.articulate(rig);
+    Hand.steadyThumb(rig,landmarks,1.5);
+    const next=Hand.articulate(rig);
+    assert.deepEqual(next.slice(5),original.slice(5));
+    assert.ok(next[4][1]-next[2][1]>.80);
+    for(let i=0;i<3;i++){
+      const length=Math.hypot(...next[i+1].map((v,k)=>v-next[i+2][k]));
+      assert.ok(Math.abs(length-[.67,.55,.43][i])<1e-6);
+    }
+  }
+});
+
+test('a fleeting second detection never shifts the field into two-hand mode',()=>{
+  const ui=demoUI('');
+  ui.mode('live');
+  const sample=time=>({pose:Hand.demo(0,0,0,0),name:'open',grip:0,time});
+  let frame;
+  for(let time=0;time<=360;time+=40){
+    ui.track([sample(time),time===40 || time>=120?sample(time):null]);
+    frame=ui.tick(2,20);
+    if(time<200) assert.equal(frame.hands[1].formation,0);
+  }
+  assert.ok(frame.hands[1].formation>.25 && frame.together>.65);
+});
+
+test('a previously confirmed spread tolerates brief fingertip loss at the image edge',()=>{
+  const match=runInNewContext(source('camera.js')+';createMatcher()', {Hand});
+  const open=Hand.demo(0,0,0,0,0,0,{spread:1});
+  const landmarks=open.map(([x,y,z])=>({x:.5-x*.13,y:.45-y*.195,z:-z*.13}));
+  const frame=(time,pose)=>match([{landmarks,world:pose.map(([x,y,z])=>({x:-x,y:-y,z:-z})),handedness:'Right'}],1.5,time)[0];
+  const curled=Hand.demo(0,0,0,0,0,0,{horns:1});
+  assert.equal(frame(0,curled).spread,false);
+  assert.equal(frame(40,open).spread,true);
+  assert.equal(frame(80,open).name,'open');
+  for(let t=140;t<=540;t+=100) assert.equal(frame(t,curled).spread,true);
+  assert.equal(frame(580,curled).spread,false);
+  assert.equal(frame(620,curled).name,'open');
+  assert.equal(frame(700,curled).name,'horns');
+});
+
+test('a sustained wide spread forms a vortex and relaxing restores the hand',()=>{
+  const ui=demoUI('');
+  ui.mode('live');
+  function hold(spread,n){
+    const pose=Hand.demo(0,0,0,0,0,0,{spread:Number(spread)});
+    let result;
+    for(let i=0;i<n;i++){
+      ui.track([{pose,...Hand.gesture(pose)},null]);
+      result=ui.tick(3,1000/60);
+    }
+    return result;
+  }
+  assert.equal(hold(false,45).vortex,0);
+  assert.equal(hold(true,18).vortex,0);
+  assert.equal(hold(true,24).vortex,1);
+  assert.equal(hold(false,22).vortex,0);
+  assert.equal(hold(false,1).burst,0);
+});
+
+test('pausing a full charge keeps the scripted release and disarms a held key',()=>{
+  const ui=demoUI('');
+  ui.play();
+  assert.equal(ui.tick(207,1000/30).charge,1);
+  ui.pause();
+  ui.tick(120,1000/30);
+  ui.pause();
+  const released=ui.tick(9,1000/30);
+  assert.equal(released.burst,1);
+  assert.ok(released.life<1);
+  const held=demoUI();
+  held.key('Space');
+  assert.equal(held.tick(170).charge,1);
+  held.pause();
+  held.key('Space',undefined,'keyup');
+  held.pause();
+  assert.equal(held.tick(20).burst,0);
+});
+
+test('the automatic performance has two charges, a vortex and a landing, and can be interrupted',()=>{
+  const ui=demoUI('');
+  ui.play();
+  const bursts=[];
+  let hand;
+  for(let i=1;i<=720;i++){
+    hand=ui.tick(1,1000/30);
+    if(hand.life===0) bursts.push([i/30,hand.burst]);
+    if(i===330) assert.ok(hand.thumb>.99);
+    if(i===600) assert.equal(hand.vortex,1);
+  }
+  assert.equal(hand.formation,0);
+  assert.equal(bursts.length,2);
+  bursts.forEach(([time,power],i)=>{
+    assert.ok(Math.abs(time-[7.06,12.30][i])<.13);
+    assert.equal(power,1);
+  });
+  for(const [key,shape] of [['6','pinch'],['7','three'],['8','horns'],['5','vortex']]){
+    ui.key(key);
+    assert.ok(ui.tick(66)[shape]>.99);
+  }
 });

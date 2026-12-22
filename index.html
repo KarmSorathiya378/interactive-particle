@@ -11,10 +11,11 @@
   <script defer src="hand.js"></script>
   <script defer src="particles.js"></script>
   <script defer src="camera.js"></script>
-  <script defer src="app.js?v=2"></script>
+  <script defer src="app.js"></script>
 </head>
 <body>
   <canvas id="scene" tabindex="0" aria-label="Metallic debris field. Enable the camera and raise a hand to gather the fragments." aria-keyshortcuts="Space" aria-describedby="hint"></canvas>
+  <video hidden id="monitor" muted playsinline disablepictureinpicture aria-label="Mirrored camera preview"></video>
   <header>
     <h1><svg id="mark" viewBox="-20 -20 40 40" aria-hidden="true"></svg>Interactive Particle</h1>
     <button id="camera" class="primary">
@@ -45,14 +46,44 @@
       <svg viewBox="0 0 24 24"><path d="M8 12 5 4a1.6 1.6 0 0 1 3-1l3.4 8L14 3a1.6 1.6 0 0 1 3.1 1L15 11a1.7 1.7 0 0 1 3.3.6v2a1.5 1.5 0 0 1 3 0v1a7.5 7.5 0 0 1-7.5 7.5H12a8 8 0 0 1-8-8 2 2 0 0 1 2-2h6a3 3 0 0 1-3 3"/></svg>
       Two
     </button>
+    <button data-pose="vortex" aria-pressed="false" aria-keyshortcuts="5" title="Spread five fingers and hold (5)">
+      <svg viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="11" ry="7" transform="rotate(-35 12 12)"/><ellipse cx="12" cy="12" rx="7" ry="4" transform="rotate(-35 12 12)"/><path d="M12 12q4-5 7-5M12 12q-4 5-7 5"/></svg>
+      Vortex
+    </button>
+    <button data-pose="pinch" aria-pressed="false" aria-keyshortcuts="6" title="Touch thumb and index for a planet (6)">
+      <svg viewBox="0 0 24 24"><path d="M5.3 13A7 7 0 0 1 17 7m1.6 3a7 7 0 0 1-11 7.6"/><path d="M18.5 6.3q3.5-1.1 3.8.2c1.5 3-18.3 14.1-20.5 11.1q-1-1.3 3.5-4.7"/></svg>
+      Planet
+    </button>
+    <button data-pose="three" aria-pressed="false" aria-keyshortcuts="7" title="Index, middle and ring fingers for a knot (7)">
+      <svg viewBox="0 0 24 24"><path d="M12 16C4 9 9 2 12 2s8 7 0 14c-8 7-11 3-10-1s10-9 17-4 1 11-4 7S6 11 6 11"/></svg>
+      Knot
+    </button>
+    <button data-pose="horns" aria-pressed="false" aria-keyshortcuts="8" title="Index and little finger for an infinity loop (8)">
+      <svg viewBox="0 0 24 24"><path d="M12 12C5 1 1.5 8.5 1.5 12s3.5 11 10.5 0 10.5-3.5 10.5 0S19 23 12 12Z"/></svg>
+      Infinity
+    </button>
+    <button data-pose="thumb" aria-pressed="false" aria-keyshortcuts="9" title="Thumb up to charge (9)">
+      <svg viewBox="0 0 24 24"><path d="M7 10c4-2 4-6 5-8 3 0 3 2 2 7h5q3 0 2 4l-1 5q-.5 3-4 3H7Zm0 0H3v11h4"/></svg>
+      Thumb
+    </button>
   </div>
   <footer>
-    <span id="status" role="status">Camera off</span>
+    <div class="mode">
+      <span id="status" role="status">Camera off</span>
+      <button id="try">Try gestures</button>
+    </div>
     <div id="hint">
       <svg viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="7"/><path d="M12 6v4"/></svg>
       <span>Hold to gather</span><i></i><span>Release to scatter</span>
     </div>
     <nav aria-label="Scene controls">
+      <button hidden id="mirror" aria-controls="monitor" aria-label="Show camera preview" aria-pressed="false" title="Show camera preview">
+        <svg viewBox="0 0 24 24"><path d="M2 12q4-7 10-7t10 7q-4 7-10 7T2 12Z"/><circle cx="12" cy="12" r="3"/><path class="on" d="m4 3 16 18"/></svg>
+      </button>
+      <button id="play" aria-label="Play sequence" aria-pressed="false" title="Play sequence">
+        <svg viewBox="0 0 24 24"><path class="off" d="M7 4 20 12 7 20Z" fill="currentColor"/><rect class="on" x="6" y="6" width="12" height="12" rx="1" fill="currentColor"/></svg>
+        <span>Play sequence</span>
+      </button>
       <button hidden id="replay" aria-label="Replay formation" aria-keyshortcuts="R" title="Replay formation (R)">
         <svg viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 1.1 6M4 4v6h6"/><path d="m11 9 4 3-4 3z" fill="currentColor"/></svg>
       </button>
@@ -79,12 +110,19 @@
   <dialog aria-labelledby="guideTitle">
     <button aria-label="Close guide" class="close" autofocus></button>
     <h2 id="guideTitle">How to interact</h2>
-    <p>Enable the camera and raise one or both hands in good light. Each hand controls its own fragments. Turn your palm to steer the fragments. Point or raise two fingers to shape the strands.</p>
-    <p>Hold a fist for 2.5 seconds to fully charge the orbit. Open sooner for a smaller burst, or wait for the white-hot core to release the full wave. Move out of view to let the metal settle. Sound is enabled for a low rumble and metallic chimes.</p>
-    <p class="privacy">Video stays in this browser. No recording or uploads.</p>
-    <h3>Offline preview</h3>
-    <p><a href="?preview#demo">Preview gestures</a> without a camera. Use 1 to 4 to choose a pose, hold Space to charge, and press R to replay formation.</p>
-    <p><a href="?dual#demo">Preview two hands</a> using 1 to 4 for the left and Shift plus 1 to 4 for the right. Point both index fingers to join their streams.</p>
+    <p>Raise one or both hands in good light. Use the eye button to check that your wrists and fingertips fit in the camera frame. Turn a hand to steer its orbit or lower it out of sight to let the metal settle.</p>
+    <dl>
+      <dt>Charge</dt><dd>Make a fist or give a thumbs-up. Open your palm to burst. Full power takes 2.5 seconds.</dd>
+      <dt>Streams</dt><dd>Point, make a V, or point with both hands to connect the streams.</dd>
+      <dt>Vortex</dt><dd>Spread all five fingers for a second. Relax them to bring your hand back.</dd>
+      <dt>Planet</dt><dd>Touch thumb to index with your other fingers up. Move the planet with your pinch.</dd>
+      <dt>Knot</dt><dd>Raise your index, middle and ring fingers together.</dd>
+      <dt>Infinity</dt><dd>Raise your index and little finger.</dd>
+    </dl>
+    <h3>Without a camera</h3>
+    <p><a href="?sequence#demo">Play the sequence</a> or <a href="?preview#demo">try gestures</a> with keys 1–9. Move to turn, hold Space to charge, then release. R replays formation.</p>
+    <p>In the <a href="?dual#demo">two-hand preview</a>, use Shift and 1–9 for the right hand.</p>
+    <p class="privacy">Video stays on this device. Sound starts on interaction.</p>
   </dialog>
   <noscript>Enable JavaScript to run Interactive Particle.</noscript>
 </body>

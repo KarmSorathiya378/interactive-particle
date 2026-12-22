@@ -15,9 +15,18 @@ body { height: 100dvh;
     linear-gradient(transparent 79%, #504f5233 83%, #18172593 86%, #aba8ba42 91%, #13111c86 100%),
     radial-gradient(ellipse 22% 29% at 36% 29%, #fff8fb57, transparent),
     radial-gradient(ellipse 57% 78% at 49% 46%, #efeced 0%, #cbc8cd 35%, #9997a1 63%, #5d5c69 84%, #25242e 110%) }
-.glow { position: fixed; width: 209vmin; height: 209vmin; opacity: 0; pointer-events: none; background: radial-gradient(closest-side, #fff4dc, #ff9c44ed 9%, #ee5316ce 22%, #7b180bd9 43%, #2d0904a8 73%, #25060352) }
 #scene:active { cursor: grabbing }
 #scene:focus-visible { outline: 2px solid var(--accent); outline-offset: -5px }
+#monitor {
+  position: fixed; right: var(--edge); bottom: calc(var(--bottom) + 62px);
+  width: clamp(132px, 14vw, 244px); max-height: 22dvh; object-fit: contain;
+  transform: scaleX(-1); pointer-events: none; background: #111216;
+  border: 1px solid #ffffff66; box-shadow: 0 8px 28px #08071244; border-radius: 14px;
+}
+body:has(#settings[aria-expanded=true]) #monitor { visibility: hidden }
+@media (max-width: 1020px) {
+  #monitor { top: calc(max(env(safe-area-inset-top), 4vh, 20px) + 54px); bottom: auto; width: min(134px, 32vw) }
+}
 header, footer {
   display: flex; position: fixed; align-items: center; gap: 12px;
   left: var(--edge); right: var(--edge); pointer-events: none;
@@ -32,15 +41,38 @@ button {
   justify-content: center; border: 1px solid #ffffff26; cursor: pointer; pointer-events: auto;
   height: 44px; width: 44px; padding: 0; border-radius: 50%;
   color: #eee; background: #161719dc; font: inherit; font-weight: 500;
-  transition: background .18s, color .18s, transform .18s;
+  transition: background-color .16s ease, color .16s ease, transform .12s cubic-bezier(.23,1,.32,1);
 }
-button:hover, [aria-expanded=true] { background: #313236; color: white }
-button:active { transform: scale(.94) }
+[aria-expanded=true] { background: #313236; color: white }
+@media (hover:hover) and (pointer:fine) {
+  button:hover { background: #313236; color: white }
+  button.primary:hover { background: #38393c }
+  .close:hover { background: #ffffff0d }
+  #poses button:hover { color: white; background: #232529db }
+}
+@media (prefers-reduced-motion:no-preference) {
+  button:active { transform: scale(.95) }
+}
 button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px }
 button.primary { gap: 10px; color: white; background: #1b1c20; padding: 0 21px; border-radius: 30px; width: auto; font-weight: 600 }
-.primary:hover { background: #38393c }
 nav { gap: 10px }
 [aria-pressed=true] .off, [aria-pressed=false] .on { display: none }
+.mode { display: flex; align-items: center; gap: 8px; pointer-events: auto }
+#try { width: auto; padding: 0 17px; border-radius: 24px; font-size: 13px; white-space: nowrap }
+#play:not(.intro) span, footer:has(#play.intro) #hint { display: none }
+#play.intro {
+  position: absolute; left: 50%; translate: -50% 0; width: auto; gap: 8px;
+  border: 1px solid #fff8; border-radius: 28px; background: #f2f2f3ed; color: #222327;
+  padding: 0 19px; font-weight: 600; font-size: 13px; white-space: nowrap;
+}
+#play.intro svg { width: 16px }
+@media (hover:hover) and (pointer:fine) {
+  #play.intro:hover { background: white }
+}
+@media (max-width: 770px) {
+  #play.intro { bottom: 56px }
+  body:has(#settings[aria-expanded=true]) #play.intro { visibility: hidden }
+}
 #status { gap: 9px; color: #212126; font-weight: 600 }
 #status::before { content: ""; width: 7px; height: 7px; background: #727378; border-radius: 50% }
 #status.live::before { background: #188756; box-shadow: none }
@@ -75,7 +107,10 @@ form button { display: inline-flex; width: auto; padding: 0 16px; height: 38px; 
 .close { position: absolute; right: 10px; top: 10px; background: transparent; border: 0 }
 .close::after, .close::before { content: ''; position: absolute; width: 16px; height: 1.5px; transform: rotate(45deg); background: #ccc }
 .close::after { transform: rotate(-45deg) }
-.close:hover { background: #ffffff0d }
+dialog { max-height: min(88dvh, 720px); width: min(440px, 100% - 32px) }
+dl { display:grid; grid-template-columns: auto 1fr; gap: 12px 16px; margin: 22px 0 }
+dt { font-weight: 600 }
+dd { color:#c6c6cb; margin:0 }
 #notice { right: var(--edge); top: calc(max(env(safe-area-inset-top), clamp(20px, 4vh, 52px)) + 58px); padding: 20px 52px 20px 22px; font-size: 14px }
 @media (max-width: 770px) {
   :root { --edge: 16px }
@@ -103,46 +138,60 @@ form button { display: inline-flex; width: auto; padding: 0 16px; height: 38px; 
 @media (prefers-reduced-motion: reduce) { button { transition: none } }
 #poses {
   position: fixed; top: 50%; left: var(--edge); transform: translateY(-50%);
-  display: flex; flex-direction: column; gap: 4px;
+  display: flex; flex-direction: column; gap: 2px;
   padding: 5px; border-radius: 22px; border: 1px solid #ffffff1c;
   background: linear-gradient(145deg,#22262ccc,#0a0b10d9);
   box-shadow: inset 0 1px #ffffff0e, 0 12px 36px #0004;
   backdrop-filter: blur(16px);
 }
 #poses button {
-  flex-direction: column; width: 60px; height: 64px; gap: 5px;
-  font-size: 12px; border-radius: 16px; color: #c1c3ca;
+  flex-direction: column; width: 58px; height: clamp(40px, (100dvh - 220px) / 9, 62px); gap: 3px;
+  font-size: 11px; border-radius: 15px; color: #d1d3da;
   background: transparent; border-color: transparent;
+  transition: none;
 }
-#poses svg { width: 23px; height: 23px; stroke-width: 1.55 }
-#poses button:hover { color: white; background: #232529db }
+#poses svg { width: 21px; height: 21px; stroke-width: 1.55 }
 #poses button[aria-pressed=true] { background: linear-gradient(#f7f9fc, #b8c1ce); color: #16181b; border-color: #fffa }
-#poses [data-pose=fist][aria-pressed=true] { color: #2c1506; border-color: #ffc891; background: linear-gradient(#ffd3a4,#ff9849); box-shadow: 0 0 24px #ff862533 }
-@media (max-width: 770px) and (min-height: 521px) {
-  #poses { flex-direction: row; top: auto; left: 50%; transform: translateX(-50%); bottom: calc(var(--bottom) + 52px) }
-  #poses button { height: 56px; width: 58px; gap: 3px }
+#poses :is([data-pose=fist],[data-pose=thumb])[aria-pressed=true] { color: #2c1506; border-color: #ffc891; background: linear-gradient(#ffd3a4,#ff9849); box-shadow: 0 0 24px #ff862533 }
+@media (max-height: 635px), (max-width: 770px) {
+  #poses {
+    top: auto; left: 50%; transform: translateX(-50%); flex-direction: row;
+    bottom: calc(var(--bottom) + 54px); max-width: calc(100% - 16px); gap: 0;
+  }
+  #poses button { height: 51px; width: min(56px, (100vw - 28px) / 9); gap: 2px; font-size: 10px; border-radius: 13px }
   #poses:not([hidden]) ~ footer #hint { display: none }
 }
-@media (max-height: 520px) {
-  #poses { gap: 2px }
-  #poses button { font-size: 0; height: min(42px, 14vh); width: 42px; gap: 0; border-radius: 12px }
-}
-@media (max-width: 370px) {
-  #status { max-width: 98px; font-size: 12px }
-  nav { gap: 4px }
+@media (max-width: 450px) {
+  #poses button { font-size: 0; height: 40px }
+  #poses svg { width: 20px; height: 20px }
+  #status { font-size: 12px; padding: 8px 11px }
+  #try { padding: 0 13px; height: 38px; font-size: 12px }
+  .mode, nav { gap: 5px }
   nav button { width: 36px; height: 36px }
+  .mode:has(#try:not([hidden])) #status { display:none }
+  .mode:has(#try:not([hidden])) { margin-right: 4px }
+  #hint { bottom: 54px }
 }
-@media (min-width: 771px) and (max-width: 970px) {
+@media (max-height: 520px) {
+  :root { --bottom: max(env(safe-area-inset-bottom), 10px) }
+  header { top: 12px }
+  #poses { bottom: auto; top:50%; left: 16px; transform: translateY(-50%); display:grid; grid-template-columns: repeat(2, 36px) }
+  #poses button { font-size: 0; width:36px; height: min(39px, (100dvh - 142px) / 5); gap: 0 }
+  #hint { display:none }
+}
+@media (min-width: 771px) and (max-width: 1020px) {
   #hint { font-size: 12px; gap: 6px; bottom: 60px }
   nav { gap: 6px }
 }
 #notice { z-index: 1 }
-@media (max-width: 770px) and (min-height: 521px) {
+@media (max-width: 770px), (max-height: 635px) {
   body:has(#settings[aria-expanded=true]) #poses { visibility: hidden }
 }
 
 h1 {color:#fff; text-shadow:0 1px 5px #15151c96}
-:fullscreen header, :fullscreen footer, :fullscreen #poses { transition: opacity .4s }
+@media (prefers-reduced-motion:no-preference) {
+  :fullscreen header, :fullscreen footer, :fullscreen #poses { transition: opacity .2s cubic-bezier(.23,1,.32,1) }
+}
 @media (pointer: fine) {
   :fullscreen.immersive:not(:has(:focus-visible)) header:not(:hover),
   :fullscreen.immersive:not(:has(:focus-visible)) footer:not(:hover),

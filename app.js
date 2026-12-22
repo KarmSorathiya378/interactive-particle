@@ -7,36 +7,83 @@ const originalHint=Array.from(hint.childNodes);
 const reduced=matchMedia('(prefers-reduced-motion: reduce)');
 const options={};
 let preview=window.location?.hash==='#demo';
-const dualPreview=window.location?.search==='?dual';
+let dualPreview=preview && window.location?.search==='?dual';
+let playing=preview && window.location.search==='?sequence', playhead=0;
+// These are gesture cues, in seconds. The preview uses the very same rig,
+// springs, particle integrator and sound synthesis as live input.
+const score=[
+  [0,'point'],[1.74,'pair'],[3.84,'fist'],[7.06,'open'],
+  [9.38,'thumb'],[12.30,'open'],[14.42,'pair'],[16.04,'point'],
+  [17.46,'open'],[18.42,'vortex'],[21.65,'rest']
+];
 // Camera and preview share the same hold time. A tap cannot fire a burst.
 const fullChargeSeconds=2.5;
 const minimumCharge=.12;
 function newHand(){
-  return {tracking:null,lastSeen:0,missing:false,rig:null,velocity:[0,0,0],
+  return {tracking:null,lastSeen:0,pendingSince:null,missing:false,rig:null,velocity:[0,0,0],
     pose:Hand.demo(0,0,0,0),trail:new Float32Array(24),hasTrail:false,drift:[0,0,0],origin:[0,0,0],formation:0,
-    grip:0,charge:0,orbit:0,heat:0,life:12,burst:0,point:0,pair:0,spin:0};
+    grip:0,charge:0,orbit:0,heat:0,life:12,burst:0,point:0,pair:0,spin:0,
+    pinch:0,three:0,horns:0,thumb:0,spread:0,spreadTime:0,vortex:0};
 }
 const hands=[newHand(),newHand()];
+if(playing) Object.assign(hands[0],{formation:1,point:1});
 let state='demo', held=false, space=false, paused=false;
 let x=0, y=0, mouseX=0, mouseY=0, time=0, spin=0, last=0, together=0;
 let renderer, audio, gain, tone, sound=false;
 const poseButtons=Array.from($('poses').children);
-const labels={open:'Open hand',fist:'Fist',point:'Point',pair:'Two fingers',free:'Tracking hand'};
+const labels={open:'Open hand',fist:'Fist',point:'Point',pair:'Two fingers',free:'Tracking hand',
+  thumb:'Thumb up',pinch:'Pinch',three:'Three fingers',horns:'Horns',vortex:'Vortex',rest:'Settling'};
+const descriptions={
+  point:'Point to steer the stream',pair:'Two fingers weave the strands',
+  thumb:'Thumb up to charge',fist:'Hold a fist to charge',open:'Spread all five fingers for a vortex',
+  pinch:'Touch thumb and index to hold a planet',three:'Raise the first three fingers for a knot',
+  horns:'Raise index and little finger for infinity',vortex:'Relax your hand to return',rest:'Let the particles settle'
+};
 let selected='open', activePose='open', otherPose='point';
 let quality=1, qualityTarget=1, frameAverage=16, budgetTime=0;
 
 
 function focusScene(){canvas.focus({preventScroll:true})}
+function stopSequence(){
+  if(!playing) return;
+  playing=false;
+  if(selected==='rest') selected='open';
+  showState();
+}
 function replay(){
   if(!preview || paused || state!=='demo') return;
+  stopSequence();
   release();
   for(const hand of hands) Object.assign(hand,newHand());
   focusScene();
 }
 $('replay').onclick=replay;
+$('play').onclick=()=>{
+  if(playing) stopSequence();
+  else {
+    release();
+    preview=playing=true;
+    playhead=0;
+    selected=score[0][1];
+    Object.assign(hands[0],newHand(),{formation:1,point:1});
+    showState();
+  }
+  focusScene();
+};
+$('try').onclick=()=>{
+  release();
+  preview=!preview;
+  playing=dualPreview=false;
+  selected='open';
+  for(const h of hands) h.charge=0;
+  if(!preview && window.location.hash==='#demo') history.replaceState(null,'',location.pathname);
+  showState();
+  focusScene();
+};
 
 function selectPose(name) {
   if(!preview || state!=='demo' || paused) return;
+  stopSequence();
   release();
   selected=name;
   hands[0].formation=1;
@@ -62,30 +109,44 @@ function notify(message) {
 }
 function showState() {
   const active=hands.filter(h=>h.tracking);
-  const live=active.length===2?'Two hands':active.length?labels[active[0].tracking.name]:'Camera on';
+  const h=active[0];
+  const live=active.length===2?'Two hands':h?labels[h.vortex>.5?'vortex':h.tracking.thumb?'thumb':h.tracking.name]:'Camera on';
   $('poses').hidden=!preview || state!=='demo' || paused;
   $('replay').hidden=!preview || state!=='demo' || paused;
+  $('try').hidden=state!=='demo' || paused;
+  $('play').hidden=$('try').hidden || dualPreview;
+  $('play').classList.toggle('intro',!preview && state==='demo' && !paused);
+  $('mirror').hidden=state!=='live' || paused;
+  if($('mirror').hidden) showCameraPreview(false);
+  $('try').textContent=preview?'Exit preview':'Try gestures';
+  toggleIcon('play',playing,playing?'Stop sequence':'Play sequence');
   $('camera').lastElementChild.textContent={
-    demo:'Enable camera',loading:'Cancel',permission:'Cancel',live:'Stop camera'
+    demo:'Enable camera',loading:'Cancel',warming:'Cancel',permission:'Cancel',live:'Stop camera'
   }[state];
   $('status').classList.toggle('live',state==='live');
   $('status').textContent={
-    demo:paused?'Paused':preview?'Demo mode':'Camera off',loading:'Loading tracker…',permission:'Awaiting access',live
+    demo:paused?'Paused':playing?labels[selected]:preview?'Demo mode':'Camera off',
+    loading:'Loading tracker…',warming:'Preparing GPU…',permission:'Awaiting access',live
   }[state];
   if(paused) hint.textContent='Motion paused · Resume in settings';
   else if(state==='demo' && !preview) hint.textContent='Enable camera to begin';
-  else if(state==='demo' && dualPreview) hint.textContent='1 to 4 for left  /  Shift + 1 to 4 for right';
-  else if(state==='demo' && selected==='fist') hint.textContent='Hold to charge / Choose Open to burst';
+  else if(playing) hint.textContent=descriptions[selected];
+  else if(state==='demo' && dualPreview) hint.textContent='1–9 left hand  /  Shift + 1–9 right hand';
+  else if(state==='demo' && (selected==='fist' || selected==='thumb')) hint.textContent='Choose Open to release the burst';
+  else if(state==='demo' && selected!=='open') hint.textContent=descriptions[selected];
   else if(state==='demo') hint.replaceChildren(...originalHint);
   else hint.textContent={
-    loading:'Loading local hand tracking…',permission:'Allow access to start. Video stays on this device.',
-    live:active.length?'Make a fist to gather · Open to scatter':'Raise one or both hands'
+    loading:'Loading local hand tracking…',warming:'Preparing hand tracking before camera access',
+    permission:'Allow access to start. Video stays on this device.',
+    live:!h?'Raise one or both hands':h.vortex>.5?descriptions.vortex:
+      h.tracking.name==='fist'?'Open your hand to release':descriptions[h.tracking.name]||'Make a fist to charge'
   }[state];
 }
 function lose(h){
   h.tracking=null;
+  h.pendingSince=null;
   h.rig=null;
-  h.charge=h.orbit=0;
+  h.charge=h.orbit=h.spreadTime=0;
   h.velocity.fill(0);
   h.hasTrail=false;
 }
@@ -110,8 +171,16 @@ function track(frame){
     const data=frame?.[i], h=hands[i], old=h.tracking;
     h.missing=!data;
     if(!data){
+      h.pendingSince=null;
       if(old && now-h.lastSeen>=160){lose(h);changed=true}
       continue;
+    }
+    // A partially obscured hand can briefly be detected twice. Let the
+    // first hand respond immediately and confirm a new second hand over
+    // several samples before moving the entire field into two-hand mode.
+    if(!old && data.time!=null && frame[1-i] && hands[1-i].tracking){
+      if(h.pendingSince==null || data.fresh) h.pendingSince=data.time;
+      if(data.time-h.pendingSince<80) continue;
     }
     if(!old || data.fresh || data.side!==old.side) lose(h);
     else if(data.rig && old.rig){
@@ -121,8 +190,8 @@ function track(frame){
         h.velocity[j]=.38*h.velocity[j]+.62*Hand.clamp(v,-6,6);
       }
     }
-    if(old?.name!==data.name) changed=true;
-    if(sound && !paused && data.name!==old?.name && (data.name==='point' || data.name==='pair')){
+    if(old?.name!==data.name || old?.thumb!==data.thumb) changed=true;
+    if(sound && !paused && data.name!==old?.name && ['point','pair','pinch','three','horns'].includes(data.name)){
       tone.ping(data.name,data.pose[9][0]*.42);
     }
     h.lastSeen=now;
@@ -130,12 +199,19 @@ function track(frame){
   }
   if(changed) showState();
 }
-const camera=createCamera(mode,track);
+// Preview the same muted stream the worker reads. Mirroring only affects
+// its presentation, so the landmark coordinates stay in the camera frame.
+function showCameraPreview(show){
+  $('monitor').hidden=!show;
+  toggleIcon('mirror',show,show?'Hide camera preview':'Show camera preview');
+}
+$('mirror').onclick=()=>showCameraPreview(state==='live' && !paused && $('monitor').hidden);
+const camera=createCamera(mode,track,$('monitor'));
 $('camera').onclick=()=>{
   if(camera.active) camera.stop();
   else {
     if(preview) {
-      preview=false;
+      preview=playing=dualPreview=false;
       history.replaceState(null,'',location.pathname);
     }
     setPaused(false);
@@ -153,7 +229,8 @@ canvas.onpointerdown=e=>{
   if(!e.isPrimary || e.button!==0) return;
   if(!$('panel').hidden) return panel(false);
   if(!preview || state!=='demo' || paused) return;
-  if(selected==='fist') selected='open';
+  stopSequence();
+  if(selected==='fist' || selected==='thumb') selected='open';
   hands[0].formation=1;
   focusScene();
   pointer(e);
@@ -174,15 +251,16 @@ document.addEventListener('keydown',e=>{
   if(e.key==='Escape' && e.target.closest('button')) focusScene();
   if(e.code==='KeyR' && !e.repeat) replay();
   const digit=e.code.startsWith('Digit')?e.code.slice(5):e.key;
-  if(/^[1-4]$/.test(digit) && !e.repeat && !paused) {
+  if(/^[1-9]$/.test(digit) && poseButtons[Number(digit)-1] && !e.repeat && !paused) {
     const chosen=poseButtons[Number(digit)-1].dataset.pose;
     if(dualPreview && e.shiftKey) otherPose=chosen;
     else selectPose(chosen);
     focusScene();
   }
   if(e.code==='Space' && !paused && !e.target.closest('button')) {
+    stopSequence();
     hands[0].formation=1;
-    if(selected==='fist') selected='open';
+    if(selected==='fist' || selected==='thumb') selected='open';
     space=true;
     e.preventDefault();
   }
@@ -216,7 +294,13 @@ function setPaused(value){
   $('pause').textContent=paused?'Resume motion':'Pause motion';
   showState();
   canvas.style.cursor=paused||!preview?'default':'';
-  if(paused) {release();for(const h of hands) h.charge=0;}
+  if(paused) {
+    // A scripted or selected pose stays put. Disarm transient inputs so
+    // opening a hand off camera during a pause cannot trigger a burst.
+    if(!preview || held || space) hands[0].charge=0;
+    if(!dualPreview) hands[1].charge=0;
+    release();
+  }
   syncVolume();
 }
 $('pause').onclick=()=>setPaused(!paused);
@@ -270,13 +354,27 @@ function soundscape(){
   rush.gain.value=.6;
   wind.connect(filter).connect(rush).connect(gain);
   wind.start();
-  const drones=[49,51.5,98].map(hz=>{
+  const drones=[64,84.6,86.2,211].map(hz=>{
     const o=audio.createOscillator(),level=audio.createGain();
     level.gain.value=.045;
     o.frequency.value=hz;
     o.connect(level).connect(gain);
     o.start();
     return {o,level,hz};
+  });
+  // Each hand can sweep up and release independently. A cluster of partials
+  // slightly out of tune gives the charging hum a slow metallic beat.
+  const resonators=hands.map(()=> {
+    const stereo=audio.createStereoPanner();
+    stereo.connect(gain);
+    const harmonics=[1,2,4,4.019,8].map((ratio,j)=>{
+      const osc=audio.createOscillator(),env=audio.createGain();
+      env.gain.value=0;
+      osc.connect(env).connect(stereo);
+      osc.start();
+      return {osc,env,ratio,level:[.089,.074,.062,.027,.014][j]};
+    });
+    return {stereo,harmonics};
   });
   function strike(hz,volume,duration,fall=1,pan=0,delay=0){
     const t=audio.currentTime+delay, voice=audio.createOscillator(),env=audio.createGain();
@@ -291,36 +389,65 @@ function soundscape(){
     voice.start(t);
     voice.stop(t+duration);
   }
-  let next=0;
-  function update(){
-
+  function shatter(amount,pan){
+    const band=audio.createBiquadFilter(), env=audio.createGain();
     const t=audio.currentTime;
+    band.type='bandpass';
+    band.frequency.setValueAtTime(4700,t);
+    band.frequency.exponentialRampToValueAtTime(730,t+.48);
+    band.Q.value=.82;
+    env.gain.setValueAtTime(0,t);
+    env.gain.linearRampToValueAtTime(1.37*amount,t+.008);
+    env.gain.exponentialRampToValueAtTime(.0001,t+1.05);
+    const stereo=audio.createStereoPanner();
+    stereo.pan.value=Hand.clamp(pan,-1,1);
+    const hit=audio.createBufferSource();
+    hit.buffer=noise;
+    hit.connect(band).connect(env).connect(stereo).connect(gain);
+    hit.start(t,Math.random());
+    hit.stop(t+1.07);
+    strike(135,.54*amount,.87,.28,pan);
+    strike(1650,.10*amount,.78,.98,pan);
+    const tones=[3205,2535,3245,2075,1685,2995,1605,2920,1350,4090];
+    const times=[.32,.64,.94,1.24,1.48,1.61,1.72,1.78,1.97,2.12];
+    for(let j=0;j<tones.length;j++){
+      const x=pan+Math.sin(j*4.58)*.65;
+      const hz=tones[j]*(.989+.022*Math.random());
+      strike(hz,.115*amount,.63,.989,x,times[j]);
+      strike(hz*1.94,.031*amount,.37,1.009,x,times[j]);
+    }
+  }
+  let next=0, lastUpdate=-1;
+  function update(){
+    const t=audio.currentTime;
+    if(t-lastUpdate<.016 && !hands.some(h=>h.life===0 && h.burst>0)) return;
+    lastUpdate=t;
     let heat=0,impact=0,movement=0,lift=0,focus=0;
-    for(const h of hands){
+    for(let i=0;i<2;i++){
+      const h=hands[i];
       heat=Math.max(heat,h.heat);
       impact=Math.max(impact,h.burst*h.life*Math.exp(1-h.life));
       movement=Math.max(movement,Math.min(1,Math.hypot(...h.drift)*3));
       lift=Math.max(lift,4*h.formation*(1-h.formation));
-      focus+=h.point+h.pair;
-      if(h.life===0 && h.burst>0){
-        const pan=h.origin[0]*.4;
-        strike(136,.47*Math.sqrt(h.burst),.86,.26,pan);
-        strike(1281,.10*Math.sqrt(h.burst),.69,1,pan);
-        // A short spray of struck-metal partials spreads from the release.
-        for(let j=0;j<7;j++){
-          strike(1480+Math.random()*3100,.036*h.burst/(1+.24*j),.13+.028*j,.994,
-            pan+Math.sin(j*3.7)*j*.135,.024*j+.009*j*j);
-        }
+      focus+=h.point+h.pair+.75*h.vortex;
+      const {stereo,harmonics}=resonators[i];
+      const charge=Hand.smooth(h.charge/.86);
+      const hz=62+183*charge;
+      stereo.pan.setTargetAtTime(Hand.clamp(h.pose[9][0]*.4,-1,1),t,.06);
+      for(const part of harmonics){
+        part.osc.frequency.setTargetAtTime(hz*part.ratio,t,.045);
+        part.env.gain.setTargetAtTime(part.level*charge,t,charge>.01?.086:.018);
       }
+      if(h.life===0 && h.burst>0) shatter(Math.sqrt(h.burst),h.origin[0]*.4);
     }
     filter.frequency.setTargetAtTime(180+lift*850+movement*490+heat*610+impact*1900,t,.06);
     rush.gain.setTargetAtTime(.7+lift*.5+impact*.52,t,.065);
     const formation=Math.max(hands[0].formation,hands[1].formation);
     for(const {o,level,hz} of drones){
-      o.frequency.setTargetAtTime(hz*(1+.49*heat+.023*Math.sin(t+hz)),t,.09);
-      level.gain.setTargetAtTime(.035+.08*heat+.03*formation,t,.08);
+      o.frequency.setTargetAtTime(hz*(1+.23*heat+.016*Math.sin(t+hz)),t,.09);
+      level.gain.setTargetAtTime((hz>160?.032:.053)+.024*heat+.02*formation,t,.08);
     }
-    if(t>next){
+    if(t>next && impact<.08 && heat<.21 && formation>0){
       const hz=[854,1139,1281,1708,1920][Math.floor(Math.random()*5)];
       const source=hands[1].formation>0 && (!hands[0].formation || Math.random()<.5)?hands[1]:hands[0];
       strike(hz,.068+.05*heat,.54,1,source.pose[9][0]*.4);
@@ -332,56 +459,71 @@ function soundscape(){
   update.ping=(name,pan)=>{
     if(audio.currentTime-lastPing<.18) return;
     lastPing=audio.currentTime;
-    const hz=name==='point'?1320:990;
+    const hz={point:1320,pair:990,pinch:659,three:831,horns:554}[name]||990;
     strike(hz,.10,.52,.985,pan);
     strike(hz*2.68,.028,.29,.96,pan);
+    if(name==='pinch' || name==='three' || name==='horns') strike(hz*1.5,.076,.94,1.01,pan,.11);
   };
   return update;
 }
 let soundFailed=false;
-function startSound(){try{if(soundFailed)return;if(!audio){audio=new AudioContext();tone=soundscape()}sound=true;syncVolume();if(audio.state!=='running') audio.resume().catch(()=>{})}catch{soundFailed=true;notify('Sound is unavailable in this browser.')}}
-startSound();
+function startSound(){
+  if(soundFailed || (sound && audio.state==='running')) return;
+  try{
+    if(!audio){audio=new AudioContext();tone=soundscape()}
+    sound=true;
+    syncVolume();
+    if(audio.state!=='running') audio.resume().catch(()=>{});
+  }catch{
+    soundFailed=true;
+    notify('Sound is unavailable in this browser.');
+  }
+}
 window.addEventListener('pointerdown',startSound);
 window.addEventListener('pointerup',startSound);
 window.addEventListener('keydown',startSound);
-const glows=hands.map(()=>{
-  const glow=document.createElement('div');
-  glow.className='glow';
-  canvas.before(glow);
-  return glow;
-});
 function paint(elapsed=0){
-  if(!renderer) return;
-  const positions=renderer.draw({hands,time,spin,metal:options.metal,
-    density:options.density*quality,quality,together,elapsed});
-  for(let i=0;i<2;i++){
-    const h=hands[i], glow=glows[i];
-    const [cx,cy]=positions[i];
-    glow.style.transform='translate3d('+cx+'vw,'+cy+'vh,0) translate(-50%,-50%)';
-    glow.style.opacity=Math.min(1,h.heat*.92+h.burst*h.life*Math.exp(1-h.life))*h.formation;
-  }
+  renderer?.draw({hands,time,spin,metal:options.metal,
+    density:options.density*quality,quality,together,elapsed,reduced:reduced.matches});
 }
 
 function advanceHand(h,i,demo,now,dt,ease,speed,holdTime){
-  const data=h.tracking, visible=demo || !!data;
-  const duration=demo ? 1.65 : visible ? .54 : .68;
+  const data=h.tracking;
+  const name=data?.name || (demo?(i?otherPose:held||space?'fist':selected):'open');
+  const visible=(demo && name!=='rest') || !!data;
+  const duration=visible?(demo && !playing?1.65:.54):.68;
   h.formation=reduced.matches?Number(visible):Hand.clamp(h.formation+(visible?dt:-dt)/duration);
   h.spin+=dt*options.speed*speed*(1+h.heat*1.7);
-  const name=data?.name || (demo?(i?otherPose:held||space?'fist':selected):'open');
   if(demo && !i && activePose!==name){
     activePose=name;
     for(const b of poseButtons) b.setAttribute('aria-pressed',String(b.dataset.pose===name));
+    if(sound && ['point','pair','pinch','three','horns'].includes(name)) tone.ping(name,h.pose[9][0]*.42);
     showState();
   }
-  const target=data?.grip ?? Number(name==='fist');
+  const closed=visible && (name==='fist' || name==='thumb');
+  const target=data?.grip ?? Number(closed);
   const follow=ease(16);
   h.grip+=(target-h.grip)*follow;
-  h.point+=(Number(name==='point')-h.point)*follow;
-  h.pair+=(Number(name==='pair')-h.pair)*follow;
+  for(const pose of ['point','pair','three','pinch','horns']){
+    h[pose]+=(Number(name===pose)-h[pose])*follow;
+    if(h[pose]<.0001) h[pose]=0;
+  }
+  h.thumb+=(Number(name==='thumb' || !!data?.thumb)-h.thumb)*ease(11);
   h.life=Math.min(12,h.life+dt*3.15);
-  const closed=visible && name==='fist';
+  // A relaxed palm keeps its silhouette. Only a sustained, deliberate
+  // spread lets the whole hand pour into the toroidal flow.
+  const wide=!!data?.spread && name==='open' && !h.missing && h.life>6.8;
+  h.spreadTime=Hand.clamp(h.spreadTime+(wide?dt:-dt*2),0,1.25);
+  const vortex=name==='vortex' || (h.spreadTime>(h.vortex>.02?.52:1.02) && name==='open');
+  const wasVortex=h.vortex>.5;
+  // A disappearing vortex falls directly to the floor, without briefly
+  // reforming a hand on its way down.
+  if(visible) h.vortex=Hand.clamp(h.vortex+(vortex?dt/.91:-dt/.48));
+  else if(!h.formation) h.vortex=0;
+  if(h.tracking && wasVortex!==(h.vortex>.5)) showState();
+  h.spread+=(Number(vortex || wide)-h.spread)*follow;
   h.orbit+=(Number(closed)-h.orbit)*ease(closed?7:12);
-  if(visible && !h.missing){
+  if(visible && (demo || !h.missing)){
     if(closed && h.grip>.65) h.charge=Math.min(1,h.charge+holdTime/fullChargeSeconds);
     if(h.charge && (demo || name==='open') && target<.28 && h.grip<.57){
       if(h.charge>=minimumCharge && options.strength>0){
@@ -390,10 +532,10 @@ function advanceHand(h,i,demo,now,dt,ease,speed,holdTime){
         h.life=0;
       }
       h.charge=0;
-    } else if(!demo && (name==='point' || name==='pair')) h.charge=Math.max(0,h.charge-dt*3);
+    } else if(!demo && name!=='fist' && name!=='free' && name!=='open') h.charge=Math.max(0,h.charge-dt*3);
     else if(name==='free') h.charge=Math.max(0,h.charge-dt*.63);
   }
-  const energy=h.charge*(.4+.6*h.charge);
+  const energy=h.charge*(.52+.48*h.charge);
   h.heat+=(energy-h.heat)*ease(energy>h.heat?13:5.5);
   const previous=h.pose;
   let goal=null;
@@ -405,7 +547,7 @@ function advanceHand(h,i,demo,now,dt,ease,speed,holdTime){
     h.rig=Hand.follow(h.rig,targetRig,ease(18+26*Hand.smooth(motion/.27)));
     goal=Hand.articulate(h.rig);
   } else if(data) goal=data.pose;
-  else if(demo) goal=Hand.demo(time,h.grip,x*1.85,y,h.point,h.pair);
+  else if(demo && visible) goal=Hand.demo(time,h.grip,x*1.85,y,h.point,h.pair,h);
   if(goal){
     if(demo || data?.rig || together>0){
       const anchor=Hand.blend(goal[0],goal[9],.54);
@@ -418,9 +560,9 @@ function advanceHand(h,i,demo,now,dt,ease,speed,holdTime){
       const dx=Hand.clamp(offset,margin-extent,extent-margin);
       const flip=demo && i?-1:1;
       // Preview from an oblique angle. Live poses retain the measured roll.
-      const roll=demo ? (.28+.57*h.point+.28*h.pair)*(1-.86*together) : 0;
+      const roll=demo ? (.28+.37*h.point+.22*h.pair+1.05*h.thumb-.27*h.pinch)*(1-.86*together) : 0;
       const cos=Math.cos(roll),sin=Math.sin(roll);
-      const cy=anchor[1]-.15-(demo?.29*h.point*(1-together):0);
+      const cy=anchor[1]-.15-(demo?.19*h.point*(1-together)+.29*h.grip:0);
       h.pose=goal.map(([a,b,c])=>{
         const u=(a-anchor[0])*scale,v=(b-anchor[1])*scale;
         return [dx+(u*cos-v*sin)*flip,cy+u*sin+v*cos,c*scale];
@@ -445,7 +587,7 @@ function advanceHand(h,i,demo,now,dt,ease,speed,holdTime){
 }
 function animate(now){
   requestAnimationFrame(animate);
-  const elapsed=now-last;
+  const elapsed=Math.max(0,now-last);
   const dt=Math.min(.06,elapsed*.001);
   last=now;
   if(paused || document.hidden) return;
@@ -471,13 +613,17 @@ function animate(now){
     }
   }
   const demo=preview && state==='demo';
+  if(playing){
+    playhead=(playhead+Math.min(.1,elapsed*.001))%24.5;
+    selected=score.findLast(([start])=>start<=playhead)[1];
+  }
   const both=Number(demo?dualPreview:hands.every(h=>h.tracking));
   together+=(both-together)*(reduced.matches?1:ease(9));
   if(Math.abs(together-both)<.001) together=both;
   time+=dt*speed;
   spin+=dt*options.speed*speed;
-  x+=(mouseX-x)*ease(14);
-  y+=(mouseY-y)*ease(14);
+  x+=((playing?-.15+.26*Math.sin(playhead*1.16):mouseX)-x)*ease(14);
+  y+=((playing?.22*Math.cos(playhead*1.8):mouseY)-y)*ease(14);
   for(let i=0;i<2;i++) advanceHand(hands[i],i,demo && (!i || dualPreview),now,dt,ease,speed,Hand.clamp(elapsed*.001,0,.25));
   if(sound) tone();
   paint(dt);
@@ -510,6 +656,7 @@ try {
   console.error(e);
   notify('The scene needs WebGL 2. Enable graphics acceleration or try a different browser.');
   $('camera').hidden=true;
+  $('try').hidden=$('play').hidden=true;
   $('poses').hidden=true;
   $('replay').hidden=true;
   $('status').textContent='Graphics unavailable';

@@ -33,19 +33,66 @@ function createMatcher(){
       const {x,y,hand}=d;
       const old=slots[i], dt=old?time-old.time:Infinity;
       const fresh=expired(old,d);
-      const change=!fresh && hand.handedness && old.side!==hand.handedness;
+      // Knuckles alone give unreliable handedness. A label flip while a fist
+      // is closed must not turn the hand inside out or discard its charge.
+      const change=!fresh && old.name!=='fist' && hand.handedness && old.side!==hand.handedness;
       const switches=change?old.switches+1:0;
       const side=fresh || !old.side || switches>=4 ? hand.handedness : old.side;
       const vx=fresh?0:.38*old.vx+.62*(x-old.x)/dt;
       const vy=fresh?0:.38*old.vy+.62*(y-old.y)/dt;
-      slots[i]={x,y,time,side,switches,vx,vy};
       const data=Hand.camera(hand.landmarks,aspect,hand.world,side);
+      const p=hand.landmarks;
+      const span=(i,j)=>Math.hypot((p[i].x-p[j].x)*aspect,p[i].y-p[j].y);
+      const size=.7*span(0,9)+.45*span(5,17);
+      // When spread fingertips leave the picture, their estimated curl can
+      // jump. Bridge a short gap only while the thumb is still stretched
+      // away from the palm. The edge of the frame cannot start a vortex.
+      const lastSpread=data.spread?time:fresh?-Infinity:old.lastSpread;
+      if(!data.spread && !fresh && !old.absent && time-lastSpread<500 && data.grip<.24){
+        const nearEdge=[4,8,12,16,20].some(i=>Math.min(p[i].x,p[i].y,1-p[i].x,1-p[i].y)<.06);
+        if(nearEdge && span(4,5)>.83*size && span(4,8)>.46*size){
+          data.name='open';
+          data.spread=true;
+        }
+      }
+      // A sideways extended thumb is common while spreading the fingers.
+      // A curled fist can also put the thumb above the folded fingertips.
+      // Check that the tip clears the index knuckle before keeping it raised.
+      let lastThumb=fresh?-Infinity:old.lastThumb;
+      if(data.name==='fist'){
+        const rise=(p[8].y+p[12].y+p[16].y+p[20].y)/4-p[4].y;
+        const reach=span(4,9);
+        if(data.thumb && rise<.34*reach){
+          data.name='free';
+          data.thumb=false;
+        }else if(p[5].y-p[4].y<.32*size){
+          data.thumb=false;
+        }else if(data.thumb){
+          lastThumb=time;
+        }else if(!fresh && !old.absent && old.thumb && time-lastThumb<650 && rise>.64*reach && rise>.04){
+          data.thumb=true;
+        }
+        if(data.rig && data.name==='fist' && (data.thumb || data.rig.thumb)){
+          if(data.thumb) Hand.steadyThumb(data.rig,p,aspect);
+          else data.rig.thumb=0;
+          data.pose=Hand.articulate(data.rig);
+        }
+      }
+      // Keep tracking the joints at camera speed. Only discrete effects wait
+      // for a second consistent observation, with more grace for an unclear pose.
+      const candidate=data.name;
+      const since=fresh || old.candidate!==candidate ? time : old.since;
+      const settle=candidate==='free'?85:['pinch','horns','three'].includes(candidate)?110:24;
+      if(!fresh && candidate!==old.name && dt<150 && time-since<settle){
+        data.name=old.name;
+      }
+      slots[i]={x,y,time,side,switches,vx,vy,name:data.name,thumb:data.thumb,candidate,since,lastSpread,lastThumb};
       return {...data,side,fresh,time};
     });
   };
 }
 
-function createCamera(update, receive) {
+function createCamera(update, receive, monitor) {
   let session=null;
   const errors={
     NotAllowedError:'Camera access was denied. Allow the camera in site settings, then try again.',
@@ -75,7 +122,7 @@ function createCamera(update, receive) {
       return stop('Camera access is unavailable in this browser. Try a recent browser on localhost.');
     if(!window.Worker || !window.createImageBitmap || !window.OffscreenCanvas)
       return stop('This browser cannot run the tracking worker. Try a recent desktop version of Chrome or Edge.');
-    const job=session={video:document.createElement('video'),match:createMatcher()};
+    const job=session={video:monitor || document.createElement('video'),match:createMatcher()};
     const video=job.video;
     video.muted=true;
     video.playsInline=true;
@@ -84,23 +131,48 @@ function createCamera(update, receive) {
       clearTimeout(job.timer);
       job.timer=setTimeout(()=>fail(message),ms);
     }
-    update('loading');
-    try {
-      job.worker=new Worker('./tracking-worker.js');
-    } catch {
-      return fail('The browser blocked the local tracking worker. Check the site permissions.');
+    function loadWorker(cpuOnly=false) {
+      update('loading');
+      try {
+        job.worker=new Worker(cpuOnly?'./tracking-worker.js?cpu':'./tracking-worker.js');
+      } catch {
+        return fail('The browser blocked the local tracking worker. Check the site permissions.');
+      }
+      const worker=job.worker;
+      watch(20000,'The hand tracker took too long to load. Check the local files and try again.');
+      worker.onerror=()=>{
+        if(job.worker===worker) fail('The tracking worker stopped. Check browser support and the local files.');
+      };
+      worker.onmessage=({data})=>{
+        if(session!==job || job.worker!==worker) return;
+        clearTimeout(job.timer);
+        if(data.error) return fail(data.error);
+        if(data.warming && !cpuOnly){
+          update('warming');
+          // Shader compilation can block the worker itself. Recover from
+          // the main thread before the camera permission request.
+          job.timer=setTimeout(()=>{
+            if(session!==job || job.worker!==worker) return;
+            worker.terminate();
+            loadWorker(true);
+          },15000);
+          return;
+        }
+        if(data.ready) return open();
+        job.busy=false;
+        receive(job.match(data.hands||[],data.aspect,data.time));
+        if(session!==job) return;
+        watch(8000,'Camera frames stopped arriving. Reconnect your camera and try again.');
+        // A detector running just over one camera interval used to miss
+        // every other frame. Take a fresh sample if the last arrival is
+        // still recent. Never buffer images or replay a backlog.
+        const latest=job.latest;
+        job.latest=null;
+        if(latest && performance.now()-latest.time<16 && video.readyState>=2)
+          sample(latest.time,latest.stamp);
+      };
     }
-    watch(20000,'The hand tracker took too long to load. Check the local files and try again.');
-    job.worker.onerror=()=>fail('The tracking worker stopped. Check browser support and the local files.');
-    job.worker.onmessage=({data})=>{
-      if(session!==job) return;
-      clearTimeout(job.timer);
-      if(data.error) return fail(data.error);
-      if(data.ready) return open();
-      job.busy=false;
-      receive(job.match(data.hands||[],data.aspect,data.time));
-      watch(8000,'Camera frames stopped arriving. Reconnect your camera and try again.');
-    };
+    loadWorker();
 
     async function open(){
       update('permission');
@@ -128,11 +200,18 @@ function createCamera(update, receive) {
       if(video.requestVideoFrameCallback) job.frameId=video.requestVideoFrameCallback(frame);
       else job.raf=requestAnimationFrame(frame);
     }
-    async function frame(time,metadata) {
+    function frame(time,metadata) {
       if(session!==job) return;
       schedule();
       const stamp=metadata?.mediaTime ?? video.currentTime;
-      if(job.busy || video.readyState<2 || job.last===stamp) return;
+      if(video.readyState<2 || job.last===stamp) return;
+      if(job.busy){
+        job.latest={time,stamp};
+        return;
+      }
+      return sample(time,stamp);
+    }
+    async function sample(time,stamp) {
       job.last=stamp;
       job.busy=true;
       try {
