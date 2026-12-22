@@ -338,19 +338,12 @@ function soundscape(){
   };
   return update;
 }
-$('audio').onclick=async()=>{
-  try {
-    if(!audio){
-      audio=new AudioContext();
-      tone=soundscape();
-    }
-    await audio.resume();
-    sound=!sound;
-    toggleIcon('audio',sound,sound?'Mute sound':'Enable sound');
-    syncVolume();
-  } catch {notify('Sound is unavailable in this browser.')}
-};
-
+let soundFailed=false;
+function startSound(){try{if(soundFailed)return;if(!audio){audio=new AudioContext();tone=soundscape()}sound=true;syncVolume();if(audio.state!=='running') audio.resume().catch(()=>{})}catch{soundFailed=true;notify('Sound is unavailable in this browser.')}}
+startSound();
+window.addEventListener('pointerdown',startSound);
+window.addEventListener('pointerup',startSound);
+window.addEventListener('keydown',startSound);
 const glows=hands.map(()=>{
   const glow=document.createElement('div');
   glow.className='glow';

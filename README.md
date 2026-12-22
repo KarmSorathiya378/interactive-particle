@@ -38,7 +38,7 @@ Run `node --test test.mjs` for unit tests including both handedness labels, prof
 
 ### Browser check without webcam access
 
-With an existing Playwright Core and its Chromium browser, run `node check-camera.mjs`. If Playwright Core is outside this project, set `PW_CORE` to its absolute package directory first. The check serves files in memory and sends drawn hands through a canvas video stream to the actual worker. It checks simultaneous detections, one hand leaving, both pointing, gesture labels, release burst, tracking loss, camera stop, synthesized audio output and mute, demo controls and missing-model behavior. It does not test physical hardware, browser permission prompts or the loopback server.
+With an existing Playwright Core and its Chromium browser, run `node check-camera.mjs`. If Playwright Core is outside this project, set `PW_CORE` to its absolute package directory first. The check serves files in memory and sends drawn hands through a canvas video stream to the actual worker. It checks simultaneous detections, one hand leaving, both pointing, gesture labels, release burst, tracking loss, camera stop, synthesized audio output and the absence of a sound toggle, demo controls and missing-model behavior. It does not test physical hardware, browser permission prompts or the loopback server.
 
 Use `--motion` for normal animation timing. The default uses reduced motion. Use `--nosimd` to exercise the non-SIMD runtime files or `--supplied` to test the preserved bundle. These switches only affect the test browser.
 

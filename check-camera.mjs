@@ -125,7 +125,7 @@ try {
     feed('open');
   });
   assert.equal(await page.evaluate(()=>Math.max(...hands.map(h=>h.formation))),0);
-  await page.click('#audio');
+  await page.mouse.click(400,300);
   await page.waitForFunction(()=>sound && audio.state==='running');
   await page.evaluate(()=>{
     const meter=audio.createAnalyser();
@@ -179,8 +179,8 @@ try {
   await page.waitForFunction(()=>hands.filter(h=>h.formation===0).length===1);
   assert.equal(await page.evaluate(()=>bursts),1);
   assert.equal(await page.evaluate(()=>hands.some(h=>h.tracking?.name==='point')),true);
-  await page.click('#audio');
-  await page.waitForFunction(()=>!sound && !audible());
+  assert.equal(await page.locator('#audio').count(),0);
+  await page.waitForFunction(()=>sound && audible());
   assert.equal(await page.evaluate(()=>canvas.getContext('webgl2').getError()),0);
   await page.click('#camera');
   assert(await page.evaluate(()=>stream.getTracks().every(t=>t.readyState==='ended')));
@@ -193,7 +193,7 @@ try {
   await page.goto(origin+'/?preview#demo');
   await page.click('[data-pose=point]');
   await page.waitForSelector('[data-pose=point][aria-pressed=true]');
-  console.log('Verified audio output, mute and explicit preview controls.');
+  console.log('Verified audio output, no sound toggle and explicit preview controls.');
   await page.goto(origin+'/?dual#demo');
   await page.waitForFunction(()=>hands.every(h=>h.formation===1));
   await page.keyboard.press('Digit3');

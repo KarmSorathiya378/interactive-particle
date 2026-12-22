@@ -11,7 +11,7 @@
   <script defer src="hand.js"></script>
   <script defer src="particles.js"></script>
   <script defer src="camera.js"></script>
-  <script defer src="app.js"></script>
+  <script defer src="app.js?v=2"></script>
 </head>
 <body>
   <canvas id="scene" tabindex="0" aria-label="Metallic debris field. Enable the camera and raise a hand to gather the fragments." aria-keyshortcuts="Space" aria-describedby="hint"></canvas>
@@ -56,9 +56,6 @@
       <button hidden id="replay" aria-label="Replay formation" aria-keyshortcuts="R" title="Replay formation (R)">
         <svg viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 1.1 6M4 4v6h6"/><path d="m11 9 4 3-4 3z" fill="currentColor"/></svg>
       </button>
-      <button id="audio" aria-label="Enable sound" aria-pressed="false" title="Enable sound">
-        <svg viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3z"/><path class="off" d="m16 10 5 5m0-5-5 5"/><path class="on" d="M16 9q3 3 0 6m3-9q6 6 0 12"/></svg>
-      </button>
       <button id="settings" aria-expanded="false" aria-controls="panel" aria-label="Particle settings" title="Particle settings">
         <svg viewBox="0 0 24 24"><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></svg>
       </button>
@@ -83,7 +80,7 @@
     <button aria-label="Close guide" class="close" autofocus></button>
     <h2 id="guideTitle">How to interact</h2>
     <p>Enable the camera and raise one or both hands in good light. Each hand controls its own fragments. Turn your palm to steer the fragments. Point or raise two fingers to shape the strands.</p>
-    <p>Hold a fist for 2.5 seconds to fully charge the orbit. Open sooner for a smaller burst, or wait for the white-hot core to release the full wave. Move out of view to let the metal settle. Turn on sound for a low rumble and metallic chimes.</p>
+    <p>Hold a fist for 2.5 seconds to fully charge the orbit. Open sooner for a smaller burst, or wait for the white-hot core to release the full wave. Move out of view to let the metal settle. Sound is enabled for a low rumble and metallic chimes.</p>
     <p class="privacy">Video stays in this browser. No recording or uploads.</p>
     <h3>Offline preview</h3>
     <p><a href="?preview#demo">Preview gestures</a> without a camera. Use 1 to 4 to choose a pose, hold Space to charge, and press R to replay formation.</p>
