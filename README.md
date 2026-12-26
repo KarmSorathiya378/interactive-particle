@@ -6,11 +6,13 @@ A WebGL 2 artwork you control with one or two hands. The camera starts only afte
 
 Open [the local page](http://127.0.0.1:8000/) in a WebGL 2 browser with graphics acceleration enabled. If the server is stopped, run `python -m http.server 8000 --bind 127.0.0.1` in this folder and leave that terminal open. Ctrl+C stops it.
 
-If you have the local `Preview` folder, it includes two 1080p60 videos with stereo sound. `Hand-Tracking-Replay-1080p60.mp4` shows the gestures from the recording driving the particles, with the source hand in the corner. `Particle-Hand-1080p60.mp4` shows the choreography and the three additional shapes without controls. The app runs independently of both clips. Git and Vercel exclude this folder.
+The optional local `Preview` folder holds 1080p60 videos with stereo sound. `Hand-Tracking-Comparison-1080p60.mp4` compares the previous and updated trackers on the same recording. `Hand-Tracking-Replay-1080p60.mp4` shows the earlier replay with the source hand in the corner. `Particle-Hand-1080p60.mp4` shows the choreography and the three additional shapes without controls. The app runs independently of the clips. Git and Vercel exclude this folder.
 
 ## Play
 
-The scene starts with loose filings above a reflective floor. Choose **Play sequence** to see the choreography from the recording, **Try gestures** to take control with a pointer or keyboard, or **Enable camera** for local tracking. Sound starts with a click, tap or key press. The settings button adjusts density, metal coverage, swirl speed and burst strength. It also pauses the scene and sound.
+The scene starts with loose filings above a reflective floor. Choose **Play sequence** to see the choreography from the recording, **Try gestures** to take control with a pointer or keyboard, or **Enable camera** for local tracking. Sound starts with a click, tap or key press. The settings button adjusts hand size, density, metal coverage, swirl speed and burst strength. It also pauses the scene and sound.
+
+**Hand size** starts at 112% of the original scale. Use the slider to choose 80–140% in camera or preview mode. The setting changes the particle hand without changing how the camera interprets your gestures.
 
 The [automatic preview](http://127.0.0.1:8000/?sequence#demo) loops every 24.5 seconds. It uses the same simulation as the camera. It moves from pointing to two fingers, charges a fist and releases at about 7.1 seconds, then gives a thumbs-up and releases at about 12.3 seconds. At 18.4 seconds the hand starts flowing into a vortex. The metal falls back to the floor as the hand leaves. Selecting any pose interrupts the sequence.
 
@@ -36,9 +38,11 @@ The separate **Open** and **Vortex** preview buttons let you hold either state. 
 
 Use localhost or HTTPS. The page loads the local model before requesting video. On a hardware-accelerated browser, it runs a blank frame through the GPU to prepare the tracker. This can take several seconds the first time. **Cancel** stops setup. The tracker falls back to the CPU if GPU tracking is unavailable or fails. No audio input is requested. **Stop camera** and hiding the page end the stream. If permission is denied or a model file is missing, the idle field and manual preview stay available.
 
-Use the **eye button** while tracking to check your framing in a small mirrored preview. It starts hidden and uses the existing stream. Keep your thumb above your curled fingers for a thumbs-up. A sideways thumb lets you change poses without starting a charge.
+Use the **eye button** while tracking to see a mirrored preview. It starts hidden and uses the existing stream. White lines show the detected joints and gold dots mark the five fingertips. If the dots jump or disappear, move back until your wrist and fingertips fit inside the picture. For a thumbs-up, keep your thumb above your curled fingers. A sideways thumb lets you change poses without starting a charge.
 
-A MediaPipe worker processes up to two hands, with one video frame in flight. If tracking takes longer than one frame interval, the worker can sample the newest image as soon as it finishes. Older frames are discarded. Handedness and predicted motion maintain identity through changes in detection order. Camera position places the palm, while depth-aware joint angles drive a fixed-length rig. The app estimates the forearm. Complete overlap, cropped fingers and a true side view can still hide features or confuse tracking.
+A MediaPipe worker processes up to two hands, with one video frame in flight. If tracking falls behind, it samples the newest image and drops older frames. After repeated misses it tries a rotated view to find hands entering sideways. High-refresh displays can skip redraws when the tracker needs more processing time.
+
+The app combines the visible finger positions with the estimated 3D joints. It follows each finger separately, preserving bone lengths and the contact between thumb and index finger during a pinch. The planet, knot and infinity effects require a steady gesture for about a tenth of a second. A brief partial gesture while opening a fist preserves the charge. The app estimates the forearm. Complete overlap, cropped fingers and a true side view can still hide features or confuse tracking.
 
 ### Without a camera
 
@@ -66,7 +70,7 @@ Run `node --test test.mjs` for pose geometry, mirrored tracking, charge timing, 
 
 With Playwright Core and its Chromium browser installed, run `node check-camera.mjs`. Set `PW_CORE` to the absolute package directory if needed. Optionally set `BROWSER_EXE` to a Chromium-based browser executable. The check supplies drawn hands via a canvas video stream to the actual worker. It covers one and two hands, the new formations, bursts, tracking loss, stopping the camera, synthesized audio, preview shortcuts and missing-model recovery.
 
-Use `node check-camera.mjs --gpu --motion --profile` to measure 1920×1080 display intervals and worker throughput with a simulated 640×480 feed targeting 30 fps. The default check uses software rendering, reduced motion and a 12 fps feed. `--nosimd` selects the non-SIMD runtime and `--supplied` exercises the preserved bundle. Browser animation callbacks measure display cadence. Camera latency, real lighting and physical device behavior need a live test.
+Use `node check-camera.mjs --gpu --motion --profile` to measure intervals between submitted 1920×1080 frames and worker throughput with a simulated 640×480 feed targeting 30 fps. The default check uses software rendering, reduced motion and a 12 fps feed. `--nosimd` selects the non-SIMD runtime and `--supplied` exercises the preserved bundle. Camera latency, real lighting and physical device behavior need a live test.
 
 ## Hosting
 

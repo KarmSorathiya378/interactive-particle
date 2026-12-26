@@ -15,7 +15,10 @@
 </head>
 <body>
   <canvas id="scene" tabindex="0" aria-label="Metallic debris field. Enable the camera and raise a hand to gather the fragments." aria-keyshortcuts="Space" aria-describedby="hint"></canvas>
-  <video hidden id="monitor" muted playsinline disablepictureinpicture aria-label="Mirrored camera preview"></video>
+  <div id="framing" hidden>
+    <video hidden id="monitor" muted playsinline disablepictureinpicture aria-label="Mirrored camera preview"></video>
+    <canvas id="joints" aria-hidden="true"></canvas>
+  </div>
   <header>
     <h1><svg id="mark" viewBox="-20 -20 40 40" aria-hidden="true"></svg>Interactive Particle</h1>
     <button id="camera" class="primary">
@@ -77,7 +80,7 @@
       <span>Hold to gather</span><i></i><span>Release to scatter</span>
     </div>
     <nav aria-label="Scene controls">
-      <button hidden id="mirror" aria-controls="monitor" aria-label="Show camera preview" aria-pressed="false" title="Show camera preview">
+      <button hidden id="mirror" aria-controls="framing" aria-label="Show camera preview" aria-pressed="false" title="Show camera preview">
         <svg viewBox="0 0 24 24"><path d="M2 12q4-7 10-7t10 7q-4 7-10 7T2 12Z"/><circle cx="12" cy="12" r="3"/><path class="on" d="m4 3 16 18"/></svg>
       </button>
       <button id="play" aria-label="Play sequence" aria-pressed="false" title="Play sequence">
@@ -99,6 +102,7 @@
     <button class="close" aria-label="Close settings"></button>
     <h2 id="panelTitle">Particle settings</h2>
     <form>
+      <label>Hand size <output for="handSize"></output><input id="handSize" type="range" min="80" max="140" value="112"></label>
       <label>Density <output for="density"></output><input id="density" type="range" min="20" max="100" value="85"></label>
       <label>Metal surface <output for="metal"></output><input id="metal" type="range" min="0" max="100" value="100"></label>
       <label>Swirl speed <output for="speed"></output><input id="speed" type="range" min="0" max="200" value="100"></label>
@@ -110,7 +114,7 @@
   <dialog aria-labelledby="guideTitle">
     <button aria-label="Close guide" class="close" autofocus></button>
     <h2 id="guideTitle">How to interact</h2>
-    <p>Raise one or both hands in good light. Use the eye button to check that your wrists and fingertips fit in the camera frame. Turn a hand to steer its orbit or lower it out of sight to let the metal settle.</p>
+    <p>Raise one or both hands in good light. Use the eye button to see the tracked joints. Gold dots mark the fingertips. Keep your wrists and fingertips in frame. Adjust hand size in settings.</p>
     <dl>
       <dt>Charge</dt><dd>Make a fist or give a thumbs-up. Open your palm to burst. Full power takes 2.5 seconds.</dd>
       <dt>Streams</dt><dd>Point, make a V, or point with both hands to connect the streams.</dd>

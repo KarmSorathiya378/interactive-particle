@@ -78,36 +78,62 @@ const Hand = (() => {
     });
   }
 
-  function gesture(points) {
+  function gesture(points,screen,previous) {
+    const distance=(a,b)=>len(diff(points[a],points[b]));
+    const span=Math.max(1e-6,.5*(distance(0,9)+1.35*distance(5,17)));
+    const forward=unit(diff(points[9],points[0]));
+    const plane=screen?.map(([x,y])=>[x,y,0]);
+    const imageSpan=plane?.length ? .5*(len(diff(plane[0],plane[9]))+1.35*len(diff(plane[5],plane[17]))) : 0;
+    const axis=imageSpan>1e-5?unit(diff(plane[9],plane[0])):null;
+    const imageGap=axis?len(diff(plane[4],plane[8]))/imageSpan:Infinity;
     const curls=[5,9,13,17].map(base=>{
       const root=points[base], tip=points[base+3], wrist=points[0];
       const length=len(diff(root,wrist)) || 1;
-      // Combine straightness with the fingertip's reach beyond its knuckle.
-      const chord=len(diff(tip,root));
+      // A finger can be straight but folded at the knuckle. Check both
+      // its reach from the wrist and its direction relative to the palm.
+      const chord=diff(tip,root);
       let arc=0;
       for(let j=base;j<base+3;j++) arc+=len(diff(points[j+1],points[j]));
       const reach=(len(diff(tip,wrist))-length)/length;
-      return smooth((.62-reach)/.63)*.72 + smooth((.99-chord/(arc||1))/.49)*.28;
+      const advance=dot(chord,forward)/(arc||1);
+      let extension=.43*smooth((reach-.14)/.46)+.47*smooth((advance-.10)/.56)
+        +.10*smooth((len(chord)/(arc||1)-.55)/.4);
+      // A visible fingertip folding back over the palm breaks a tie in
+      // depth. Near a profile view the world measurement takes precedence.
+      if(axis && advance<.63){
+        const travel=dot(diff(plane[base+3],plane[base]),axis)/imageSpan;
+        extension*=1-.78*smooth((.02-travel)/.21)*smooth((.63-advance)/.23);
+      }
+      return 1-extension;
     });
     // One straight finger vetoes a fist even if the other three are fully folded.
     const [index,middle,ring,pinky]=curls;
     // Distances are in palm lengths, independent of camera distance and roll.
-    const distance=(a,b)=>len(diff(points[a],points[b]));
-    const span=Math.max(1e-6,.5*(distance(0,9)+1.35*distance(5,17)));
     const gap=distance(4,8)/span;
     const grip=smooth((Math.min(...curls)-.2)/.58);
+    const pinch=previous==='pinch';
+    // Depth at two touching fingertips is often ambiguous. Image contact
+    // counts only with a bent index and at least two other fingers raised.
+    const contact=index>.22 && (gap<(pinch?.37:.29) || imageGap<(pinch?.38:.30));
     let name='free';
     if(grip>.66) name='fist';
-    else if(gap<.29 && [middle,ring,pinky].filter(c=>c<.45).length>=2) name='pinch';
-    else if(Math.max(...curls)<.38) name='open';
-    else if(index<.37 && pinky<.4 && Math.min(middle,ring)>.54) name='horns';
-    else if(Math.max(index,middle,ring)<.39 && pinky>.56) name='three';
-    else if(index<.32 && Math.min(ring,pinky)>.55) {
-      if(middle>.55) name='point';
-      if(middle<.32) name='pair';
+    else if(contact && [middle,ring,pinky].filter(c=>c<.48).length>=2) name='pinch';
+    else if(Math.max(...curls)<.44) name='open';
+    else if(index<.4 && pinky<.46 && Math.min(middle,ring)>.55) name='horns';
+    else if(Math.max(index,middle,ring)<.45 && pinky>.53) name='three';
+    else if(index<.42 && Math.min(ring,pinky)>.53) {
+      if(middle>.54) name='point';
+      if(middle<.43) name='pair';
     }
     const thumb=name==='fist' && gap>.65 && distance(2,4)>.94*(distance(2,3)+distance(3,4));
-    const spread=name==='open' && (distance(8,20)>1.36*span || (gap>.86 && distance(4,5)>.9*span));
+    // Distinguish a deliberate fan from fingers held together. A visible
+    // gap between the outer fingers and an extended thumb give independent
+    // evidence when the estimated depth compresses one of the spans.
+    const fan=distance(8,20)/span,thumbOut=distance(4,5)/span;
+    const visibleFan=axis && len(diff(plane[8],plane[20]))>1.12*imageSpan &&
+      len(diff(plane[4],plane[5]))>.63*imageSpan && imageGap>.90;
+    const spread=name==='open' && (fan>1.36 || (gap>.86 && thumbOut>.9) ||
+      (visibleFan && fan>.89 && thumbOut>.58));
     return {grip,name,thumb,spread};
   }
   const closure=points=>gesture(points).grip;
@@ -117,10 +143,40 @@ const Hand = (() => {
     [-.63,.87,.04,.81,.50,.35],[-.20,.97,-.04,.91,.56,.39],
     [.23,.89,-.02,.83,.54,.36],[.63,.67,.09,.64,.39,.30]
   ];
+  const thumbLengths=[.67,.55,.43];
+  const indexLengths=fingers[0].slice(3);
 
-  // Fit a rigid palm and measure joint angles in its frame. Screen coordinates
-  // place the wrist, but foreshortening must never shorten a phalanx.
-  function measure(p,anchor,sign,grip,thumb){
+  // Image landmarks describe the visible silhouette. World landmarks also
+  // tell us how far each finger points into or out of the screen. Register
+  // the two using palm distances only, so bending one finger never moves
+  // the others. Ignore very short spans (a hand seen in profile).
+  function register(metric,raw){
+    const ratios=[];
+    for(const [a,b] of [[0,5],[0,9],[0,13],[0,17],[5,17]]){
+      const m=diff(metric[b],metric[a]), s=diff(raw[b],raw[a]);
+      const d=Math.hypot(s[0],s[1]), w=Math.hypot(m[0],m[1]);
+      if(d>1e-6 && w>len(m)*.34) ratios.push(w/d);
+    }
+    if(!ratios.length) return metric;
+    ratios.sort((a,b)=>a-b);
+    const scale=ratios[ratios.length>>1];
+    // A tightly closed fist can be estimated as pointing straight at the
+    // camera. Only borrow image depth when the wrist measurements agree on
+    // direction but the projected palm is much longer than the 3D estimate.
+    const m=diff(metric[9],metric[0]),s=diff(raw[9],raw[0]);
+    const visible=v=>Math.hypot(v[0],v[1])/len(v);
+    const correction=s[2]*m[2]>0?.75*smooth((visible(s)-visible(m)-.11)/.56):0;
+    return metric.map(([x,y,z],i)=>{
+      const v=diff(raw[i],raw[0]);
+      return [mix(x,metric[0][0]+v[0]*scale,.72),mix(y,metric[0][1]+v[1]*scale,.72),
+        mix(z,metric[0][2]+v[2]*scale,correction)];
+    });
+  }
+
+  // Store each segment's own elevation and sideways angle in a palm-local
+  // frame. A folded ring finger must stay folded during a V sign, even when
+  // the detector changes its estimate of which side of the palm we see.
+  function measure(p,anchor,sign,{thumb,name}){
     const up=unit(diff(blend(p[9],p[13],.46),p[0]));
     const side=diff(p[17],p[5]);
     const normal=unit(cross(side,up));
@@ -128,32 +184,59 @@ const Hand = (() => {
     const right=cross(up,normal);
     const front=normal.map(x=>x*sign);
     const local=v=>[dot(v,right),dot(v,up),dot(v,front)];
-    const angles=[];
+    const angles=[],lateral=[],roots=[];
+    const scale=1.93/len(diff(blend(p[9],p[13],.46),p[0]));
     for(let i=0;i<4;i++){
       const root=5+i*4;
-      const [a,b,c]=[0,1,2].map(j=>unit(local(diff(p[root+j+1],p[root+j]))));
-      const bend=(a,b)=>Math.acos(clamp(dot(a,b),-1,1));
-      const flex=mix(clamp(Math.atan2(a[2],a[1]),-.24,1.54),1.42+.026*i,grip*.62);
-      // Splay is concentrated at the base. Let the fingers converge as they fold.
-      const spread=clamp(Math.atan2(a[0],Math.hypot(a[1],a[2])),[-.55,-.14,-.06,.02][i],[.06,.13,.30,.64][i]);
-      const pip=mix(clamp(bend(a,b)-.038,0,1.83),1.65,grip*.63);
-      const dip=mix(clamp(.71*bend(b,c)+.29*pip*.65,0,1.24),1.03,grip*.51);
-      angles.push(spread*(1-smooth(flex/1.55)),flex,pip,dip);
+      const measured=local(diff(p[root],p[0])).map((v,k)=>v*scale-(k===1?1:0));
+      for(let k=0;k<3;k++){
+        const rest=fingers[i][k],limit=k===0?.095:.15;
+        roots.push(rest+clamp((measured[k]-rest)*.74,-limit,limit));
+      }
+      for(let j=0;j<3;j++){
+        const v=unit(local(diff(p[root+j+1],p[root+j])));
+        const side=Math.atan2(v[0],Math.hypot(v[1],v[2]));
+        if(j===0) angles.push(side);
+        else lateral.push(side);
+        angles.push(Math.atan2(v[2],v[1]));
+      }
     }
+    // The thumb base slides around the palm when opposing the fingers.
+    roots.push(...local(diff(p[1],p[0])).map((v,k)=>v*scale-(k===1?1:0)));
     for(let i=1;i<=3;i++) angles.push(...unit(local(diff(p[i+1],p[i]))));
-    return {anchor,up,right,sign,angles,thumb:Number(thumb)};
+    return {anchor,up,right,sign,angles,lateral,roots,thumb:Number(thumb),pinch:Number(name==='pinch')};
   }
 
   // Interpolate the frame and local joint parameters, then rebuild the links.
   // Blending fingertips independently would cut across the palm on fast turns.
-  function follow(old,next,t){
-    if(!old || old.sign!==next.sign) return next;
+  function follow(old,next,t,position=t){
+    if(!old || t>=1) return next;
+    // A handedness correction reverses the local depth axis. Re-express
+    // the previous pose in that frame to avoid snapping to new angles.
+    const depth=old.sign*next.sign;
     const up=unit(blend(old.up,next.up,t));
     const normal=unit(cross(blend(old.right,next.right,t),up));
     if(len(normal)<.9) return next;
-    return {sign:next.sign,up,right:cross(up,normal),anchor:blend(old.anchor,next.anchor,t),
+    // Take the short path when a curled joint crosses the -pi/pi boundary.
+    // Small measured changes are steadied, deliberate finger motion catches
+    // up faster than a slow-moving palm.
+    const turn=(a,b)=>{
+      const d=Math.atan2(sin(b-a),cos(b-a));
+      const step=d*(1-(1-t)**(.58+.72*smooth(Math.abs(d)/.56)));
+      return a+clamp(step,-1.28*t,1.28*t);
+    };
+    return {sign:next.sign,up,right:cross(up,normal),anchor:blend(old.anchor,next.anchor,position),
+      thumbDepth:mix((old.thumbDepth??1)*depth,1,t*.6),
+      pinch:mix(old.pinch,next.pinch,1-(1-t)**2),
       size:mix(old.size,next.size,t*.37),thumb:mix(old.thumb,next.thumb,t),
-      angles:next.angles.map((v,i)=>mix(old.angles[i],v,t))};
+      roots:next.roots.map((v,i)=>mix(old.roots[i]*(i%3===2?depth:1),v,t*.6)),
+      lateral:next.lateral.map((v,i)=>turn(old.lateral[i],v)),
+      angles:next.angles.map((v,i)=>{
+        // Four yaw/pitch sets, then three xyz vectors for the thumb.
+        const z=i<16?i%4!==0:(i-16)%3===2;
+        const previous=old.angles[i]*(z?depth:1);
+        return i<16?turn(previous,v):mix(previous,v,t);
+      })};
   }
 
   // The top of a raised thumb often leaves the camera first. Its depth
@@ -172,50 +255,84 @@ const Hand = (() => {
     rig.thumb=1;
   }
 
-  function articulate({up,right,sign,anchor,angles,thumb=0}){
+  // Even when fingertips overlap on screen, their estimated depths can
+  // disagree. Use forward and backward kinematics with fixed bases to
+  // bring the pads together without stretching any links.
+  function touchPads(p,amount){
+    const across=diff(p[8],p[4]),gap=len(across);
+    if(gap<.19) return;
+    const offset=.5*(1-.19/gap)*amount;
+    function reach(base,lengths,target){
+      for(let pass=0;pass<4;pass++){
+        p[base+3]=target;
+        for(let j=base+2;j>base;j--)
+          p[j]=add(p[j+1],unit(diff(p[j],p[j+1])),lengths[j-base]);
+        for(let j=base;j<base+3;j++)
+          p[j+1]=add(p[j],unit(diff(p[j+1],p[j])),lengths[j-base]);
+      }
+    }
+    reach(1,thumbLengths,add(p[4],across,offset));
+    reach(5,indexLengths,add(p[8],across,-offset));
+  }
+
+  function articulate({up,right,sign,anchor,angles,roots,lateral,thumb=0,pinch=0,thumbDepth=1},effects){
     const front=cross(right,up).map(v=>sign*v);
     const p=[[0,-1,0],[-.38,-.46,.13]];
-    const fold=smooth((angles[1]+angles[5]+angles[9]+angles[13])/5.5);
+    const fold=smooth([1,5,9,13].reduce((s,k)=>s+1-cos(angles[k]),0)/3.25);
     p[1][1]+=.14*fold;
-    p[1][2]+=.17*fold;
+    // Ease the anatomical offset across a corrected palm orientation.
+    p[1][2]=(.13+.17*fold)*thumbDepth;
+    for(let i=0;i<3;i++)p[1][i]+=clamp((roots[12+i]-p[1][i])*.7,-.22,.22);
     for(let j=0;j<3;j++){
       const v=angles.slice(16+3*j,19+3*j);
-      if(j===0){v[0]=Math.min(-.16,v[0]);v[2]=Math.max(-.24,v[2])}
       const rest=[[-.74,.56,.24],[-.69,.64,.22],[-.58,.8,.12]][j];
       const opposed=[[-.35,.46,.82],[.22,.60,.77],[.91,.38,.12]][j];
-      const direction=unit(blend(v,blend(rest,opposed,fold*(1-thumb)),.16+.42*fold*(1-thumb)));
-      p.push(add(p.at(-1),direction,[.67,.55,.43][j]));
+      const target=blend(rest,opposed,fold*(1-thumb));
+      target[2]*=thumbDepth;
+      const direction=unit(blend(v,target,.045+.04*fold*(1-thumb)));
+      p.push(add(p.at(-1),direction,thumbLengths[j]));
     }
-    fingers.forEach(([x,y,z,...lengths],i)=>{
-      const [spread,mcp,pip,dip]=angles.slice(i*4,i*4+4);
-      let q=[x,y,z+fold*(i===3?.15:i===2?.06:0)];
+    // An occluded fingertip is sometimes placed on its own knuckle. Once
+    // a gesture settles, guide only the fingers known to be tucked. The
+    // raised fingers and unclassified postures retain all measured angles.
+    const {point=0,pair=0,three=0,horns=0,thumb:raised=0}=effects||{};
+    const tucked=[raised,raised+point+horns,raised+point+pair+horns,raised+point+pair+three];
+    const flexion=[1.38,2.88,3.65];
+    fingers.forEach((finger,i)=>{
+      let q=roots.slice(3*i,3*i+3);
       p.push(q);
+      const amount=clamp(tucked[i]);
+      const direction=sin(angles[4*i+1])<-.4?-1:1;
       for(let j=0;j<3;j++){
-        const angle=mcp+(j>0?pip:0)+(j>1?dip:0);
-        let dx=sin(spread)*cos(angle);
-        // Keep adjacent finger axes apart when occlusion scrambles landmark order.
-        const left=i?p[p.length-4]:null;
-        if(left && Math.hypot(left[1]-q[1]-cos(angle)*lengths[j],left[2]-q[2]-sin(angle)*lengths[j])<.34)
-          dx=Math.max(dx,Math.min(.42,(left[0]+(i===3?.35:.39)-q[0])/lengths[j]));
-        const yz=Math.sqrt(1-dx*dx);
-        q=add(q,[dx,yz*cos(angle),yz*sin(angle)],lengths[j]);
+        let pitch=angles[i*4+j+1];
+        let yaw=j===0?angles[i*4]:lateral[2*i+j-1];
+        if(amount>.001){
+          // Keep a deeper measured bend and draw folded fingers together.
+          const delta=flexion[j]-pitch*direction;
+          pitch+=direction*amount*.86*Math.max(0,Math.atan2(sin(delta),cos(delta)));
+          yaw=mix(yaw,(1.5-i)*.08,amount*.72);
+        }
+        const yz=cos(yaw);
+        q=add(q,[sin(yaw),yz*cos(pitch),yz*sin(pitch)],finger[j+3]);
         p.push(q);
       }
     });
+    if(pinch>.001) touchPads(p,pinch);
     const result=p.map(([x,y,z])=>add(add(add(anchor,right,x),up,y),front,z));
     result.sign=sign;
     return result;
   }
 
-  function camera(landmarks,aspect,world,handedness){
+  function camera(landmarks,aspect,world,handedness,previous){
     const raw=landmarks.map(({x,y,z})=>[(.5-x)*aspect,.5-y,-z*aspect]);
     const middle=blend(raw[0],blend(raw[9],raw[13],.46),.52);
     const anchor=[clamp(middle[0]*4,-1.7,1.7),clamp(middle[1]*3.2,-1.15,.64),0];
     const metric=world?.length===21?world.map(({x,y,z})=>[-x,-y,-z]):null;
-    const valid=metric?.every(v=>v.every(Number.isFinite));
-    const gestureData=gesture(valid?metric:raw);
+    const valid=metric?.every(v=>v.every(Number.isFinite)) &&
+      len(diff(metric[9],metric[0]))>1e-6 && len(diff(metric[17],metric[5]))>1e-6;
+    const gestureData=gesture(valid?metric:raw,raw,previous);
     // Frames arrive unflipped. Mirroring X reverses winding for a left hand.
-    const rig=valid && measure(metric,anchor,handedness==='Left'?-1:1,gestureData.grip,gestureData.thumb);
+    const rig=measure(valid?register(metric,raw):raw,anchor,handedness==='Left'?-1:1,gestureData);
     if(rig){
       // Use the depth-aware wrist and knuckle spans for a subtle push/pull.
       // Limit scale changes so profile views don't collapse the silhouette.
@@ -225,7 +342,9 @@ const Hand = (() => {
     }
     const size=len(diff(raw[0],raw[9]))*.7+len(diff(raw[5],raw[17]))*.45;
     const scale=clamp(1.96/(size||.001),4,14);
-    return {pose:raw.map(q=>add(anchor,diff(q,middle),scale)),...gesture(raw)};
+    const pose=raw.map(q=>add(anchor,diff(q,middle),scale));
+    pose.sign=handedness==='Left'?-1:1;
+    return {pose,...(valid?gesture(raw,raw,previous):gestureData)};
   }
 
   // Surface atlas. A row is a closed, oriented cross section. The shader

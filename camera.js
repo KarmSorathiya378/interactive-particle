@@ -5,11 +5,38 @@
 function createMatcher(){
   const slots=[null,null];
   return (hands,aspect,time)=>{
-    const detections=hands.slice(0,2).map(hand=>{
+    // Treat an incomplete prediction as a missed frame. A single invalid
+    // point would otherwise propagate through the entire particle buffer.
+    const detections=hands.filter(({landmarks:p})=>p?.length===21 &&
+      p.every(q=>Number.isFinite(q?.x) && Number.isFinite(q.y) && Number.isFinite(q.z))
+    ).slice(0,2).map(hand=>{
       const p=hand.landmarks;
       const x=(p[0].x+p[5].x+p[17].x)/3, y=(p[0].y+p[5].y+p[17].y)/3;
-      return {hand,x,y};
+      const span=(i,j)=>Math.hypot((p[i].x-p[j].x)*aspect,p[i].y-p[j].y);
+      return {hand,x,y,span,size:.7*span(0,9)+.45*span(5,17)};
     });
+    // A close-up can produce another detection on the same palm or a
+    // smaller one on its fingers. Suppress it before assigning an identity.
+    // Once both hands are established, let them cross and overlap freely.
+    const both=slots.every(s=>s && !s.absent && time-s.time<300 && s.time-s.firstSeen>=80);
+    if(detections.length===2 && !both){
+      const [a,b]=detections;
+      const scale=Math.max(a.size,b.size);
+      const gap=Math.hypot((a.x-b.x)*aspect,a.y-b.y);
+      const [u,v]=[a.hand.landmarks[0],b.hand.landmarks[0]];
+      const wrist=Math.hypot((u.x-v.x)*aspect,u.y-v.y);
+      const nested=Math.min(a.size,b.size)<.54*scale && gap<.8*scale &&
+        a.hand.handedness===b.hand.handedness;
+      if(nested || (gap<.36*scale && wrist<.45*scale)){
+        // When the sizes are nearly equal, follow the same palm instead
+        // of switching between two estimates as their order changes.
+        const last=slots.find(s=>s && !s.absent && time-s.time<300);
+        const distance=d=>Math.hypot((d.x-last.x)*aspect,d.y-last.y);
+        const similar=Math.min(a.size,b.size)>.86*scale;
+        const useSecond=similar ? last && distance(b)<distance(a) : b.size>a.size;
+        detections.splice(useSecond?0:1,1);
+      }
+    }
     // A slow inference frame is different from a frame reporting no hand.
     // Keep identity only across a continuous, nearby same-side observation.
     const expired=(slot,d)=>{
@@ -23,27 +50,28 @@ function createMatcher(){
       if(expired(slot,d)) return .76;
       const dt=Math.min(95,time-slot.time);
       const distance=Math.hypot((slot.x+slot.vx*dt-d.x)*aspect,slot.y+slot.vy*dt-d.y);
-      const mismatch=slot.side && d.hand.handedness && slot.side!==d.hand.handedness;
-      return distance+(mismatch ? .24 : 0);
+      const mismatch=slot.side && d.hand.handedness && slot.side!==d.hand.handedness &&
+        (d.hand.confidence??1)>.73;
+      return distance+(mismatch ? .24 : 0)+(slot.absent?.06:0);
     };
     const [a,b]=detections;
     const swap=cost(slots[0],b)+cost(slots[1],a)<cost(slots[0],a)+cost(slots[1],b);
     return (swap?[b,a]:[a,b]).map((d,i)=>{
       if(!d){if(slots[i]) slots[i].absent=true;return null}
-      const {x,y,hand}=d;
+      const {x,y,hand,span,size}=d;
       const old=slots[i], dt=old?time-old.time:Infinity;
       const fresh=expired(old,d);
+      const firstSeen=fresh || old.absent ? time : old.firstSeen;
       // Knuckles alone give unreliable handedness. A label flip while a fist
       // is closed must not turn the hand inside out or discard its charge.
-      const change=!fresh && old.name!=='fist' && hand.handedness && old.side!==hand.handedness;
+      const change=!fresh && old.name!=='fist' && (hand.confidence??1)>.73 &&
+        hand.handedness && old.side!==hand.handedness;
       const switches=change?old.switches+1:0;
       const side=fresh || !old.side || switches>=4 ? hand.handedness : old.side;
       const vx=fresh?0:.38*old.vx+.62*(x-old.x)/dt;
       const vy=fresh?0:.38*old.vy+.62*(y-old.y)/dt;
-      const data=Hand.camera(hand.landmarks,aspect,hand.world,side);
+      const data=Hand.camera(hand.landmarks,aspect,hand.world,side,fresh?null:old.name);
       const p=hand.landmarks;
-      const span=(i,j)=>Math.hypot((p[i].x-p[j].x)*aspect,p[i].y-p[j].y);
-      const size=.7*span(0,9)+.45*span(5,17);
       // When spread fingertips leave the picture, their estimated curl can
       // jump. Bridge a short gap only while the thumb is still stretched
       // away from the palm. The edge of the frame cannot start a vortex.
@@ -78,16 +106,28 @@ function createMatcher(){
           data.pose=Hand.articulate(data.rig);
         }
       }
-      // Keep tracking the joints at camera speed. Only discrete effects wait
-      // for a second consistent observation, with more grace for an unclear pose.
+      // Keep tracking the joints at camera speed. Wait for a steady reading
+      // before switching effects, especially when entering a finger pose.
       const candidate=data.name;
       const since=fresh || old.candidate!==candidate ? time : old.since;
-      const settle=candidate==='free'?85:['pinch','horns','three'].includes(candidate)?110:24;
-      if(!fresh && candidate!==old.name && dt<150 && time-since<settle){
+      const special=['pinch','horns','three'].includes(candidate);
+      const stream=candidate==='point' || candidate==='pair';
+      const settle=candidate==='free'?85:special?95:stream?105:24;
+      // Opening a fist often uncurls the index and middle fingers first.
+      // Do not start a stream or drain the charge on the way to an open
+      // palm. Measure from the last fist so uncertain poses cannot latch it.
+      const lastClosed=candidate==='fist'?time:fresh?-Infinity:old.lastClosed;
+      const opening=!fresh && old.name==='fist' && candidate!=='open' && time-lastClosed<160;
+      if(fresh && special){
+        data.name='free';
+      }else if(opening || (!fresh && candidate!==old.name && (special || dt<150) && time-since<settle)){
         data.name=old.name;
       }
-      slots[i]={x,y,time,side,switches,vx,vy,name:data.name,thumb:data.thumb,candidate,since,lastSpread,lastThumb};
-      return {...data,side,fresh,time};
+      const edge=[0,4,8,12,16,20].some(j=>Math.min(p[j].x,p[j].y,1-p[j].x,1-p[j].y)<.018);
+      const edgeSince=edge?(!fresh && !old.absent?old.edgeSince??time:time):null;
+      slots[i]={x,y,time,firstSeen,side,switches,vx,vy,name:data.name,thumb:data.thumb,
+        candidate,since,lastClosed,lastSpread,lastThumb,edgeSince};
+      return {...data,side,fresh,time,landmarks:p,cropped:edge && time-edgeSince>350};
     });
   };
 }
@@ -160,7 +200,8 @@ function createCamera(update, receive, monitor) {
         }
         if(data.ready) return open();
         job.busy=false;
-        receive(job.match(data.hands||[],data.aspect,data.time));
+        const delay=data.time==null?0:Math.max(0,performance.now()-data.time);
+        receive(job.match(data.hands||[],data.aspect,data.time),delay);
         if(session!==job) return;
         watch(8000,'Camera frames stopped arriving. Reconnect your camera and try again.');
         // A detector running just over one camera interval used to miss

@@ -70,7 +70,7 @@ test('the welded mesh reuses its buffers and has finite normals through all gest
 });
 
 // Exercise the actual input handlers without graphics or a media device.
-function demoUI(hash='#demo'){
+function demoUI(hash='#demo',{width=1200,height=800,handSize=112}={}){
   const element=()=>({style:{},children:[],childNodes:[],setAttribute(){},append(){},before(){},
     classList:{toggle(){}},replaceChildren(){},querySelector(){return {}},addEventListener(){},
     closest(){return null},lastElementChild:{},firstElementChild:{}});
@@ -85,9 +85,12 @@ function demoUI(hash='#demo'){
   canvas.focus=()=>focusCount++;
   const env={Hand,matchMedia:()=>({matches:false}),document:{
     getElementById:get,createElementNS:element,createElement:element,querySelector:get,
-    querySelectorAll:()=>['strength','speed','density','metal'].map(id=>({id,valueAsNumber:100,previousElementSibling:{}})),
+    querySelectorAll:()=>['strength','speed','density','metal','handSize'].map(id=>({
+      id,valueAsNumber:id==='handSize'?handSize:100,previousElementSibling:{}
+    })),
     addEventListener:(name,fn)=>{handlers[name]=fn}
-  },window:{location:{hash},addEventListener(){}},Particles:{create:()=>({draw(opts){lastDraw={...opts,...opts.hands[0],hands:opts.hands.map(h=>({...h}))};return [[50,50],[50,50]]}})},
+  },window:{location:{hash},innerWidth:width,innerHeight:height,addEventListener(){}},
+    Particles:{create:()=>({draw(opts){lastDraw={...opts,...opts.hands[0],hands:opts.hands.map(h=>({...h}))};return [[50,50],[50,50]]}})},
     performance:{now:()=>clock},createCamera:(m,t)=>{mode=m;track=t;return {}},requestAnimationFrame(){}};
   const advance=runInNewContext(source('app.js')+';((n,dt)=>{while(n--)animate(last+dt)})',env);
   return {buttons,mode,track,play:()=>get('play').onclick(),pause:()=>get('pause').onclick(),focus:()=>focusCount,tick(n,dt=16.67){clock+=n*dt;advance(n,dt);return lastDraw},
@@ -177,6 +180,163 @@ test('demo and mirrored tracking agree across rotations and finger combinations'
       }
     }
   }
+});
+
+function projection(p,sign=1){
+  const world=p.map(([x,y,z])=>({x:-x*sign*.032,y:-y*.032,z:-z*.032}));
+  const landmarks=world.map(({x,y,z})=>({x:.5+2*x,y:.5+3*y,z:2*z}));
+  return {world,landmarks,handedness:sign===1?'Right':'Left'};
+}
+test('each finger follows its own three measured directions, including non-preset postures',()=>{
+  const direction=(a,b)=>{
+    const d=a.map((v,k)=>v-b[k]);
+    return d.map(v=>v/Math.hypot(...d));
+  };
+  for(const sign of [-1,1]) for(let mask=0;mask<16;mask++){
+    const p=Hand.demo(.31,0,.2,.1),curled=Hand.demo(.31,.91,.2,.1);
+    for(let i=0;i<4;i++){
+      const r=5+4*i;
+      if(mask&(1<<i)) p.splice(r,4,...curled.slice(r,r+4));
+    }
+    const {world,landmarks,handedness}=projection(p,sign);
+    const data=Hand.camera(landmarks,1.5,world,handedness);
+    for(let root=5;root<21;root+=4) for(let k=root;k<root+3;k++){
+      const expected=direction(p[k+1],p[k]);
+      expected[0]*=sign;
+      const actual=direction(data.pose[k+1],data.pose[k]);
+      assert.ok(actual.every((v,i)=>Math.abs(v-expected[i])<1e-6));
+    }
+  }
+});
+
+test('image contact can resolve a pinch with conflicting depth, without stretching either finger',()=>{
+  for(const sign of [1,-1]){
+    const p=Hand.demo(0,0,0,0,0,0,{pinch:1});
+    const {world,landmarks,handedness}=projection(p,sign);
+    landmarks[4].x=landmarks[8].x;
+    landmarks[4].y=landmarks[8].y;
+    world[4].z-=.04;
+    const {pose,name}=Hand.camera(landmarks,1.5,world,handedness);
+    const length=(p,i,j)=>Math.hypot(...p[i].map((v,k)=>v-p[j][k]));
+    assert.equal(name,'pinch');
+    assert.ok(length(pose,4,8)<.32);
+    for(const r of [1,5])for(let k=r;k<r+3;k++)
+      assert.ok(Math.abs(length(pose,k,k+1)-length(p,k,k+1))<1e-6);
+    const open=projection(Hand.demo(.5,0,0,.2),sign);
+    Object.assign(open.landmarks[4],open.landmarks[8]);
+    assert.equal(Hand.camera(open.landmarks,1.5,open.world,handedness).name,'open');
+  }
+});
+
+test('a corrected handedness keeps the previous pose while the palm can move faster',()=>{
+  const {world,landmarks}=projection(Hand.demo(.4,0,.31,.07,0,1));
+  const first=Hand.camera(landmarks,1.5,world,'Left').rig;
+  const next=Hand.camera(landmarks,1.5,world,'Right').rig;
+  next.anchor[0]+=1;
+  const pose=Hand.articulate(first);
+  const stable=Hand.follow(first,next,.16,.64);
+  const moved=Hand.articulate(stable);
+  assert.equal(stable.sign,1);
+  assert.ok(Math.abs(stable.anchor[0]-first.anchor[0]-.64)<1e-6);
+  for(let i=0;i<21;i++){
+    const delta=moved[i].map((x,k)=>x-pose[i][k]-(k===0?.64:0));
+    // The thumb pad and knuckles ease toward the new palm surface.
+    assert.ok(Math.hypot(...delta)<(i<5?.07:.01));
+  }
+});
+
+test('occluded knuckles tuck into a V sign while the two raised fingers stay independent',()=>{
+  for(const sign of [1,-1]){
+    const {landmarks,world,handedness}=projection(Hand.demo(.35,0,.22,.1,0,1),sign);
+    const {rig}=Hand.camera(landmarks,1.5,world,handedness);
+    // Two partially hidden fingers with spurious forward and sideways reach.
+    for(const k of [8,12]) rig.angles.splice(k,4,.35,.6,1.45,2.3);
+    const raw=Hand.articulate(rig),fit=Hand.articulate(rig,{pair:1});
+    assert.deepEqual(fit.slice(0,13),raw.slice(0,13));
+    const length=(p,i)=>Math.hypot(...p[i+1].map((v,j)=>v-p[i][j]));
+    for(const root of [13,17]){
+      const forward=p=>p[root+3].reduce((s,v,j)=>s+(v-p[root][j])*rig.up[j],0);
+      assert.ok(forward(raw)>.1);
+      assert.ok(forward(fit)<0);
+      for(let k=root;k<root+3;k++)
+        assert.ok(Math.abs(length(raw,k)-length(fit,k))<1e-6);
+    }
+    assert.deepEqual(Hand.articulate(rig,{}),raw);
+  }
+});
+
+test('the largest live hand keeps its fingertips on screen without shortening a finger',()=>{
+  for(const [width,height] of [[1440,900],[390,844],[800,600]]){
+    const ui=demoUI('',{width,height,handSize:140});
+    ui.mode('live');
+    const scale=Math.min(width/5.12,height/6.82);
+    for(let k=0;k<12;k++){
+      const a=k*Math.PI/6,c=Math.cos(a),s=Math.sin(a);
+      const pose=Hand.demo(0,0,0,0,0,0,{spread:1}).map(([x,y,z])=>
+        [x*c-y*s+4*Math.sign(c),y*c+x*s+3*Math.sign(s),z]);
+      const {landmarks,world,handedness}=projection(pose);
+      const data=Hand.camera(landmarks,1.5,world,handedness);
+      ui.track([{...data,fresh:true},null]);
+      const hand=ui.tick(1);
+      const link=Math.hypot(...hand.pose[6].map((v,j)=>v-hand.pose[5][j]));
+      assert.ok(Math.abs(link-.81*.775*1.4*data.rig.size)<1e-6);
+      for(const [x,y,z] of hand.pose){
+        const projected=scale*11/(11-z);
+        assert.ok(Math.abs(x)*projected<width/2);
+        assert.ok(Math.abs(y-.52)*projected<height/2);
+      }
+    }
+  }
+});
+
+test('slow camera results limit high-refresh redraws and a fast tracker restores them',()=>{
+  const ui=demoUI('');
+  ui.mode('live');
+  const draw=ui.tick(1,8.33);
+  assert.notEqual(ui.tick(1,8.33),draw);
+  for(let n=0;n<12;n++) ui.track([],70);
+  const paced=ui.tick(1,16.67);
+  assert.equal(ui.tick(1,8.33),paced);
+  const next=ui.tick(1,16.67);
+  assert.notEqual(next,paced);
+  for(let n=0;n<12;n++) ui.track([],15);
+  assert.notEqual(ui.tick(1,8.33),next);
+});
+
+test('unreliable world coordinates fall back to the measured silhouette',()=>{
+  const {world,landmarks,handedness}=projection(Hand.demo(.2,0,.24,.1,0,1));
+  world[5].x=NaN;
+  const data=Hand.camera(landmarks,1.5,world,handedness);
+  assert.equal(data.name,'pair');
+  assert.ok(data.rig && Number.isFinite(data.rig.size));
+  assert.ok(data.pose.flat().every(Number.isFinite));
+});
+
+test('a partial or corrupt prediction cannot poison the next tracked frame',()=>{
+  const match=runInNewContext(source('camera.js')+';createMatcher()', {Hand});
+  const hand=projection(Hand.demo(.2,0,.24,.1,0,1));
+  const broken=structuredClone(hand);
+  broken.landmarks[8].y=NaN;
+  assert.equal(match([hand],1.5,0)[0].name,'pair');
+  assert.ok(match([broken,{landmarks:[]}],1.5,40).every(v=>!v));
+  const [next,other]=match([broken,hand],1.5,80);
+  assert.equal(other,null);
+  assert.equal(next.fresh,false);
+  assert.ok(next.pose.flat().every(Number.isFinite));
+});
+
+test('framing feedback ignores a brief crop and clears when fingertips return',()=>{
+  const match=runInNewContext(source('camera.js')+';createMatcher()', {Hand});
+  const hand=projection(Hand.demo(.2,0,.24,.1,0,1));
+  const edge=structuredClone(hand);
+  for(const p of edge.landmarks) p.y-=hand.landmarks[12].y-.01;
+  const cropped=(data,time)=>match([data],1.5,time).find(Boolean).cropped;
+  assert.equal(cropped(edge,0),false);
+  assert.equal(cropped(edge,292),false);
+  assert.equal(cropped(hand,320),false);
+  assert.equal(cropped(edge,360),false);
+  assert.equal(cropped(edge,740),true);
+  assert.equal(cropped(hand,785),false);
 });
 test('a finger reaching toward the camera keeps its thickness',()=>{
   const pose=Hand.demo(0,0,0,0);
@@ -292,6 +452,50 @@ test('tracking falls back to CPU at setup, during warm-up or after a GPU error',
     if(failure==='frame') assert.deepEqual(calls,[['GPU',0],['GPU',500],'closed',['CPU',500],'released']);
   }
 });
+test('sideways acquisition unwinds image coordinates, world axes and depth with one inference per frame',async()=>{
+  const events=[],calls=[];
+  let released=0;
+  const drawable={width:800,height:600,close(){released++}};
+  const context={
+    URL,self:{location:{href:'http://localhost/tracking-worker.js',search:'?cpu'}},
+    postMessage:e=>events.push(e),
+    OffscreenCanvas:class{
+      constructor(width,height){Object.assign(this,{width,height})}
+      getContext(){return {canvas:this,resetTransform(){},fillRect(){},drawImage(){},
+        setTransform:(...m)=>this.transform=m}}
+    },
+    library:{
+      FilesetResolver:{async forVisionTasks(){return {}}},
+      HandLandmarker:{async createFromOptions(){
+        return {detectForVideo(image,time){
+          calls.push(image!==drawable);
+            if(![100,133,199,232].includes(time))return {landmarks:[],worldLandmarks:[]};
+          const [a,b,c,d]=image.transform;
+          const x=(a*80+c*60)/image.width+.5,y=(b*80+d*60)/image.height+.5;
+          const s=Math.hypot(a,b);
+          const world={x:(a*.03+c*.04)/s,y:(b*.03+d*.04)/s,z:.01};
+          return {landmarks:[[{x,y,z:.1*800*s/image.width}]],worldLandmarks:[[world]]};
+        }};
+      }}
+    }
+  };
+  await runInNewContext(source('tracking-worker.js').replace(/import\('[^']+'\)/,'library'),context);
+  // Gaps at 166 and 265 ms have two detections between them. The worker
+  // should notice intermittent loss and try an unrotated frame at 298 ms.
+  for(const time of [33,66,100,133,166,199,232,265,298]){
+    await context.self.onmessage({data:{image:drawable,time}});
+    const e=events.at(-1);
+    assert.ok(!e.error);
+    if(time!==100 && time!==133)continue;
+    const {landmarks:[p],world:[q]}=e.hands[0];
+    assert.ok(Math.abs(p.x-.6)+Math.abs(p.y-.6)+Math.abs(p.z-.1)<1e-6);
+    assert.ok(Math.abs(q.x-.03)+Math.abs(q.y-.04)+Math.abs(q.z-.01)<1e-6);
+    assert.equal(e.aspect,4/3);
+  }
+  assert.deepEqual(calls,[false,false,true,true,true,true,true,true,false]);
+  assert.equal(released,9);
+});
+
 test('video frames are deduplicated, never queued, and cancelled on stop',async()=>{
   const video={
     readyState:2, play:async()=>{},
@@ -452,6 +656,49 @@ test('heavy fragments respond to release, stay above the floor and settle',()=>{
 });
 
 
+test('a smaller duplicate cannot replace a tracked hand or claim the second slot',()=>{
+  const match=runInNewContext(source('camera.js')+';createMatcher()', {Hand});
+  const main=projection(Hand.demo(.3,0,0,0,0,1));
+  const ghost={...main,landmarks:main.landmarks.map(p=>({
+    x:.5+(p.x-.5)*.45,y:.47+(p.y-.5)*.45,z:p.z*.45
+  }))};
+  const shifted={...main,landmarks:main.landmarks.map(p=>({
+    x:p.x+.04,y:p.y,z:p.z
+  }))};
+  for(let i=0;i<9;i++){
+    const [first,other]=match(i%3===2?[shifted,main]:i%2?[ghost,main]:[main,ghost],1.5,i*40);
+    assert.equal(first.landmarks,main.landmarks);
+    assert.equal(other,null);
+  }
+  const second=projection(Hand.demo(0,0,0,0),-1);
+  for(const p of second.landmarks)p.x+=.25;
+  assert.equal(match([main,second],1.5,400).filter(Boolean).length,2);
+});
+
+test('a brief pointing prediction during a turn cannot start a stream',()=>{
+  const match=runInNewContext(source('camera.js')+';createMatcher()', {Hand});
+  const open=projection(Hand.demo(.2,0,.1,0));
+  const point=projection(Hand.demo(.2,0,.1,0,1));
+  const pose=(data,t)=>match([data],1.5,t)[0].name;
+  assert.equal(pose(open,0),'open');
+  assert.equal(pose(point,40),'open');
+  assert.equal(pose(point,80),'open');
+  assert.equal(pose(open,120),'open');
+  assert.equal(pose(point,160),'open');
+  assert.equal(pose(point,220),'open');
+  assert.equal(pose(point,280),'point');
+});
+
+test('a special effect needs a steady pose while all measured fingers move immediately',()=>{
+  const match=runInNewContext(source('camera.js')+';createMatcher()', {Hand});
+  const horns=projection(Hand.demo(1,0,0,0,0,0,{horns:1}));
+  const first=match([horns],1.5,10)[0];
+  assert.equal(first.name,'free');
+  assert.equal(Hand.gesture(first.pose).name,'horns');
+  assert.equal(match([horns],1.5,55)[0].name,'free');
+  assert.equal(match([horns],1.5,110)[0].name,'horns');
+});
+
 test('two hands keep their slots through reordered detections, crossing and a dropout',()=>{
   const match=runInNewContext(source('camera.js')+';createMatcher()', {Hand});
   function sample(x,handedness){
@@ -568,6 +815,37 @@ test('extra gestures survive a mirrored camera, articulation and rotation',()=>{
       }
       assert.ok(mesh.update(Hand.skin(data.pose)).every(Number.isFinite));
     }
+  }
+});
+
+test('fingers opening in stages preserve a charge but holding the V cancels it',()=>{
+  for(const hold of [false,true]){
+    const match=runInNewContext(source('camera.js')+';createMatcher()', {Hand});
+    const ui=demoUI('');
+    ui.mode('live');
+    const fist=projection(Hand.demo(.5,1,0,0));
+    const pair=projection(Hand.demo(.5,0,0,0,0,1));
+    const open=projection(Hand.demo(.5,0,0,0));
+    let time=0;
+    function step(pose){
+      ui.track(match([pose],1.5,time+=40));
+      return ui.tick(2,20);
+    }
+    for(let i=0;i<75;i++) step(fist);
+    for(let i=0;i<3;i++){
+      const result=step(pair);
+      assert.equal(result.pair,0);
+      assert.equal(result.charge,1);
+      assert.equal(result.tracking.grip,0);
+    }
+    if(hold){
+      for(let i=0;i<12;i++) step(pair);
+      const result=step(pair);
+      assert.ok(result.pair>.95);
+      assert.equal(result.charge,0);
+    }
+    for(let i=0;i<4;i++) step(open);
+    assert.equal(step(open).burst,hold?0:1);
   }
 });
 

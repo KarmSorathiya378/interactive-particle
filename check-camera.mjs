@@ -151,16 +151,19 @@ try {
     await page.evaluate(()=>{
       const samples={single:[],dual:[],burst:[]};
       let previous,firstDetection;
-      function observe(now){
+      // Count submitted frames. Live rendering can deliberately skip a
+      // display callback to keep the camera driver responsive.
+      const draw=renderer.draw;
+      renderer.draw=opts=>{
+        const now=last;
         if(framesSeen && !firstDetection) firstDetection=now;
-        if(previous && state==='live' && hands.some(h=>h.tracking)){
+        if(previous && now>previous && state==='live' && hands.some(h=>h.tracking)){
           const group=hands.some(h=>h.life<6)?'burst':hands.every(h=>h.tracking)?'dual':'single';
           samples[group].push(now-previous);
         }
         previous=now;
-        requestAnimationFrame(observe);
-      }
-      requestAnimationFrame(observe);
+        return draw(opts);
+      };
       window.trackingRate=()=>Number(((framesSeen-1)*1000/(performance.now()-firstDetection)).toFixed(1));
       window.timing=()=>Object.fromEntries(Object.entries(samples).map(([group,data])=>{
         data.sort((a,b)=>a-b);
@@ -190,13 +193,20 @@ try {
   assert.equal(await page.isVisible('#monitor'),false);
   await page.click('#mirror');
   assert.equal(await page.isVisible('#monitor'),true);
+  assert.equal(await page.isVisible('#joints'),true);
   assert(await page.evaluate(()=>{
-    const v=document.querySelector('#monitor');
+    const v=document.querySelector('#monitor'),j=document.querySelector('#joints');
+    const tip=hands.find(h=>h.tracking).tracking.landmarks[8];
+    const pixel=j.getContext('2d').getImageData(tip.x*j.width,tip.y*j.height,1,1).data;
     return v.srcObject===stream && v.muted && v.videoWidth===640 &&
-      new DOMMatrix(getComputedStyle(v).transform).a<0;
+      new DOMMatrix(getComputedStyle(v).transform).a<0 &&
+      getComputedStyle(j).transform===getComputedStyle(v).transform &&
+      j.width===640 && j.height===480 && pixel[0]>240 && pixel[3]===255;
   }));
   await page.click('#mirror');
   assert.equal(await page.isVisible('#monitor'),false);
+  assert.equal(await page.isVisible('#joints'),false);
+  assert.equal(await page.evaluate(()=>document.querySelector('#joints').width),0);
   assert.equal(await page.evaluate(()=>requests),1);
   await expectPose('fist','Fist');
   assert(await page.evaluate(()=>hands.some(({rig})=>rig && rig.angles[1]>.45 && rig.angles[5]>.45)));
@@ -259,6 +269,17 @@ try {
   await page.goto(origin+'/?preview#demo');
   await page.click('[data-pose=point]');
   await page.waitForSelector('[data-pose=point][aria-pressed=true]');
+  await page.click('#settings');
+  assert.equal(await page.inputValue('#handSize'),'112');
+  await page.fill('#handSize','127');
+  await page.waitForFunction(()=>{
+    const p=hands[0].pose;
+    const link=Math.hypot(...p[5].map((v,i)=>v-p[6][i]));
+    return Math.abs(link-.81*.775*1.27)<1e-5;
+  });
+  await page.click('[type=reset]');
+  await page.waitForFunction(()=>options.handSize===1.12);
+  await page.keyboard.press('Escape');
   for(const [key,name] of [[5,'vortex'],[6,'pinch'],[7,'three'],[8,'horns'],[9,'thumb']]){
     await page.keyboard.press('Digit'+key);
     await page.waitForFunction(name=>hands[0][name]>.9,name);

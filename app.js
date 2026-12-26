@@ -41,6 +41,7 @@ const descriptions={
 };
 let selected='open', activePose='open', otherPose='point';
 let quality=1, qualityTarget=1, frameAverage=16, budgetTime=0;
+let trackingDelay=0, reserveCameraTime=false;
 
 
 function focusScene(){canvas.focus({preventScroll:true})}
@@ -138,7 +139,8 @@ function showState() {
   else hint.textContent={
     loading:'Loading local hand tracking…',warming:'Preparing hand tracking before camera access',
     permission:'Allow access to start. Video stays on this device.',
-    live:!h?'Raise one or both hands':h.vortex>.5?descriptions.vortex:
+    live:!h?'Raise one or both hands':active.some(hand=>hand.tracking.cropped)?'Keep wrists and fingertips in view':
+      h.vortex>.5?descriptions.vortex:
       h.tracking.name==='fist'?'Open your hand to release':descriptions[h.tracking.name]||'Make a fist to charge'
   }[state];
 }
@@ -152,6 +154,8 @@ function lose(h){
 }
 function mode(next,message) {
   state=next;
+  trackingDelay=0;
+  reserveCameraTime=false;
   held=space=false;
   selected='open';
   for(const h of hands){
@@ -164,8 +168,15 @@ function mode(next,message) {
   if(paused) paint();
   notify(message);
 }
-function track(frame){
+function track(frame,delay=0){
   const now=performance.now();
+  // The tracker and the renderer can compete for the same GPU. Watch
+  // capture-to-result delay rather than guessing from display speed.
+  if(delay>0){
+    trackingDelay+=(Math.min(delay,120)-trackingDelay)*.16;
+    if(trackingDelay>44) reserveCameraTime=true;
+    else if(trackingDelay<27) reserveCameraTime=false;
+  }
   let changed=false;
   for(let i=0;i<2;i++){
     const data=frame?.[i], h=hands[i], old=h.tracking;
@@ -182,7 +193,7 @@ function track(frame){
       if(h.pendingSince==null || data.fresh) h.pendingSince=data.time;
       if(data.time-h.pendingSince<80) continue;
     }
-    if(!old || data.fresh || data.side!==old.side) lose(h);
+    if(!old || data.fresh) lose(h);
     else if(data.rig && old.rig){
       const dt=data.time-old.time;
       for(let j=0;j<3;j++){
@@ -190,7 +201,7 @@ function track(frame){
         h.velocity[j]=.38*h.velocity[j]+.62*Hand.clamp(v,-6,6);
       }
     }
-    if(old?.name!==data.name || old?.thumb!==data.thumb) changed=true;
+    if(old?.name!==data.name || old?.thumb!==data.thumb || old?.cropped!==data.cropped) changed=true;
     if(sound && !paused && data.name!==old?.name && ['point','pair','pinch','three','horns'].includes(data.name)){
       tone.ping(data.name,data.pose[9][0]*.42);
     }
@@ -198,12 +209,46 @@ function track(frame){
     h.tracking=data;
   }
   if(changed) showState();
+  if(!$('monitor').hidden) drawJoints();
 }
 // Preview the same muted stream the worker reads. Mirroring only affects
 // its presentation, so the landmark coordinates stay in the camera frame.
 function showCameraPreview(show){
+  $('framing').hidden=!show;
   $('monitor').hidden=!show;
+  if(show) drawJoints();
+  else if($('joints').width) $('joints').width=0;
   toggleIcon('mirror',show,show?'Hide camera preview':'Show camera preview');
+}
+// Only the optional preview draws sensor landmarks. The 3D scene uses the
+// fitted skeleton. Both overlay and video use the same mirrored object fit.
+function drawJoints(){
+  const video=$('monitor'),overlay=$('joints');
+  if(!video.videoWidth || !video.videoHeight) return;
+  const w=Math.round(480*video.videoWidth/video.videoHeight),h=480;
+  if(overlay.width!==w || overlay.height!==h){overlay.width=w;overlay.height=h}
+  const ctx=overlay.getContext('2d');
+  if(!ctx) return;
+  ctx.clearRect(0,0,w,h);
+  ctx.lineJoin=ctx.lineCap='round';
+  for(const hand of hands){
+    const p=hand.tracking?.landmarks;
+    if(!p || hand.missing) continue;
+    ctx.beginPath();
+    for(const chain of [[0,1,2,3,4],[0,5,9,13,17,0],[5,6,7,8],[9,10,11,12],[13,14,15,16],[17,18,19,20]]){
+      ctx.moveTo(p[chain[0]].x*w,p[chain[0]].y*h);
+      for(const i of chain) ctx.lineTo(p[i].x*w,p[i].y*h);
+    }
+    ctx.lineWidth=6;ctx.strokeStyle='#1511198c';ctx.stroke();
+    ctx.lineWidth=2.6;ctx.strokeStyle='#ffffffd9';ctx.stroke();
+    p.forEach(({x,y},i)=>{
+      const tip=i>0 && i%4===0;
+      ctx.beginPath();
+      ctx.arc(x*w,y*h,tip?7.4:4.4,0,2*Math.PI);
+      ctx.strokeStyle='#1e1816bb';ctx.stroke();
+      ctx.fillStyle=tip?'#ffb469':'#fff';ctx.fill();
+    });
+  }
 }
 $('mirror').onclick=()=>showCameraPreview(state==='live' && !paused && $('monitor').hidden);
 const camera=createCamera(mode,track,$('monitor'));
@@ -544,8 +589,10 @@ function advanceHand(h,i,demo,now,dt,ease,speed,holdTime){
     // A short, bounded look-ahead bridges display frames between camera samples.
     const lead=h.missing || reduced.matches?0:Hand.clamp((now-h.lastSeen+10)*.001,0,.04);
     const targetRig={...data.rig,anchor:data.rig.anchor.map((v,j)=>v+h.velocity[j]*lead)};
-    h.rig=Hand.follow(h.rig,targetRig,ease(18+26*Hand.smooth(motion/.27)));
-    goal=Hand.articulate(h.rig);
+    // Follow a moving palm quickly without amplifying finger noise when
+    // the tracker revises the wrist position during a turn.
+    h.rig=Hand.follow(h.rig,targetRig,ease(16),ease(18+26*Hand.smooth(motion/.27)));
+    goal=Hand.articulate(h.rig,h);
   } else if(data) goal=data.pose;
   else if(demo && visible) goal=Hand.demo(time,h.grip,x*1.85,y,h.point,h.pair,h);
   if(goal){
@@ -553,20 +600,30 @@ function advanceHand(h,i,demo,now,dt,ease,speed,holdTime){
       const anchor=Hand.blend(goal[0],goal[9],.54);
       const width=window.innerWidth||1200, height=window.innerHeight||800;
       const narrow=width<height;
-      const scale=(h.rig?.size??1)*(.775-together*(narrow ? .24 : .09));
+      const scale=(h.rig?.size??1)*(.775-together*(narrow ? .24 : .09))*options.handSize;
       const extent=Math.max(2.56,3.41*width/height);
-      const margin=Math.min(1.72*scale,extent*.67);
+      const vertical=Math.max(3.41,2.56*height/width);
       const offset=demo?(i?1:-1)*(narrow?1.18:1.58)*together:anchor[0]*(1+.34*together);
-      const dx=Hand.clamp(offset,margin-extent,extent-margin);
       const flip=demo && i?-1:1;
       // Preview from an oblique angle. Live poses retain the measured roll.
       const roll=demo ? (.28+.37*h.point+.22*h.pair+1.05*h.thumb-.27*h.pinch)*(1-.86*together) : 0;
       const cos=Math.cos(roll),sin=Math.sin(roll);
-      const cy=anchor[1]-.15-(demo?.19*h.point*(1-together)+.29*h.grip:0);
+      const center=anchor[1]-.15-(demo?.19*h.point*(1-together)+.29*h.grip:0);
+      // Bound the projected fingertips as a single hand. Clamping individual
+      // joints here would squash the fingers along the edge of the screen.
+      let left=-Infinity,right=Infinity,bottom=-Infinity,top=Infinity;
       h.pose=goal.map(([a,b,c])=>{
         const u=(a-anchor[0])*scale,v=(b-anchor[1])*scale;
-        return [dx+(u*cos-v*sin)*flip,cy+u*sin+v*cos,c*scale];
+        const x=(u*cos-v*sin)*flip,y=u*sin+v*cos,z=c*scale;
+        const depth=1-z/11, halfW=extent*depth-.28*scale,halfH=vertical*depth-.32*scale;
+        left=Math.max(left,-halfW-x);
+        right=Math.min(right,halfW-x);
+        bottom=Math.max(bottom,.52-halfH-y);
+        top=Math.min(top,.52+halfH-y);
+        return [x,y,z];
       });
+      const dx=Hand.clamp(offset,left,right),cy=Hand.clamp(center,bottom,top);
+      for(const joint of h.pose){joint[0]+=dx;joint[1]+=cy}
       h.pose.sign=(goal.sign||1)*flip;
     } else h.pose=goal;
   }
@@ -588,6 +645,10 @@ function advanceHand(h,i,demo,now,dt,ease,speed,holdTime){
 function animate(now){
   requestAnimationFrame(animate);
   const elapsed=Math.max(0,now-last);
+  // On a busy high-refresh display, present at 60/72 instead of 120/144.
+  // Leave ordinary displays and demo mode alone. The elapsed time below
+  // covers skipped callbacks so motion and charge timing stay unchanged.
+  if(state==='live' && reserveCameraTime && elapsed<9.5) return;
   const dt=Math.min(.06,elapsed*.001);
   last=now;
   if(paused || document.hidden) return;

@@ -17,15 +17,17 @@ body { height: 100dvh;
     radial-gradient(ellipse 57% 78% at 49% 46%, #efeced 0%, #cbc8cd 35%, #9997a1 63%, #5d5c69 84%, #25242e 110%) }
 #scene:active { cursor: grabbing }
 #scene:focus-visible { outline: 2px solid var(--accent); outline-offset: -5px }
-#monitor {
+#framing {
   position: fixed; right: var(--edge); bottom: calc(var(--bottom) + 62px);
-  width: clamp(132px, 14vw, 244px); max-height: 22dvh; object-fit: contain;
-  transform: scaleX(-1); pointer-events: none; background: #111216;
+  width: clamp(170px, 17vw, 288px); pointer-events: none; background: #111216; overflow: hidden;
   border: 1px solid #ffffff66; box-shadow: 0 8px 28px #08071244; border-radius: 14px;
 }
-body:has(#settings[aria-expanded=true]) #monitor { visibility: hidden }
+#monitor, #joints { display: block; width: 100%; object-fit: contain; transform: scaleX(-1) }
+#monitor { max-height: 25dvh }
+#joints { position: absolute; inset: 0; height: 100% }
+body:has(#settings[aria-expanded=true]) #framing { visibility: hidden }
 @media (max-width: 1020px) {
-  #monitor { top: calc(max(env(safe-area-inset-top), 4vh, 20px) + 54px); bottom: auto; width: min(134px, 32vw) }
+  #framing { top: calc(max(env(safe-area-inset-top), 4vh, 20px) + 54px); bottom: auto; width: min(168px, 35vw) }
 }
 header, footer {
   display: flex; position: fixed; align-items: center; gap: 12px;
